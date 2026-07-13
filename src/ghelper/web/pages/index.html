@@ -375,6 +375,8 @@
                     <span id="authStatus">Checking session...</span>
                     <span>•</span>
                     <span id="trackerSummary">No trackers active.</span>
+                    <span>•</span>
+                    <span id="mcpStatus"></span>
                 </div>
             </div>
             <div style="display: flex; gap: 12px;">
@@ -525,6 +527,18 @@
             <div class="wiz-footer">
                 <button class="secondary" onclick="closeRepoConfigModal()">Cancel</button>
                 <button class="primary" onclick="repoSaveIgnore()">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="mcpBackdrop" class="wizard-backdrop" hidden>
+        <div class="wizard-window" style="max-width: 620px;">
+            <div class="wiz-header" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                <h3 style="margin:0;">MCP server</h3>
+                <button id="mcpCloseBtn" class="secondary" onclick="closeMcpModal()">Close</button>
+            </div>
+            <div class="wiz-body" style="display:flex;flex-direction:column;gap:10px;">
+                <div id="mcpModalBody"></div>
             </div>
         </div>
     </div>
@@ -709,6 +723,11 @@
         document.getElementById('repoConfigCloseBtn').onclick = () => closeRepoConfigModal();
         repoConfigBackdropEl.addEventListener('click', e => { if (e.target === repoConfigBackdropEl) closeRepoConfigModal(); });
         let _repoConfigActiveRepo = null;
+        const mcpBackdropEl = document.getElementById('mcpBackdrop');
+        const mcpStatusEl = document.getElementById('mcpStatus');
+        const mcpModalBodyEl = document.getElementById('mcpModalBody');
+        mcpBackdropEl.addEventListener('click', e => { if (e.target === mcpBackdropEl) closeMcpModal(); });
+        let mcpStatusData = null;
 
         // normalizeAssignedUrl is an alias for the shared normalizeUrl utility
         const normalizeAssignedUrl = normalizeUrl;
@@ -780,6 +799,84 @@
 
         function closeAuthModal() {
             authBackdropEl.hidden = true;
+        }
+
+        async function refreshMcpStatus() {
+            try {
+                const res = await fetch('/mcp/status');
+                mcpStatusData = await res.json();
+            } catch (e) {
+                mcpStatusData = null;
+            }
+            renderMcpStatusBadge();
+        }
+
+        function renderMcpStatusBadge() {
+            if (!mcpStatusData) { mcpStatusEl.textContent = ''; return; }
+            const on = !!mcpStatusData.enabled;
+            const label = on
+                ? '<strong style="color:#1a7f37;">on</strong>'
+                : '<strong style="color:var(--muted);">off</strong>';
+            const action = on ? 'Connect' : 'Enable';
+            mcpStatusEl.innerHTML =
+                `MCP ${label} <button class="secondary" style="padding:2px 8px; font-size:11px; margin-left:6px;" onclick="openMcpModal()">${action}</button>`;
+        }
+
+        function openMcpModal() {
+            renderMcpModalBody();
+            mcpBackdropEl.hidden = false;
+        }
+
+        function closeMcpModal() {
+            mcpBackdropEl.hidden = true;
+        }
+
+        async function mcpCopy(text) {
+            try {
+                await navigator.clipboard.writeText(text);
+                showToast('Copied to clipboard.', 'success', 2000);
+            } catch {
+                showToast('Clipboard write failed — see console.', 'error');
+                console.log(text);
+            }
+        }
+
+        function renderMcpModalBody() {
+            const data = mcpStatusData;
+            const toolsLine = 'Tools: <code>list_tracked_prs</code>, <code>get_failing_job_log</code>, ' +
+                '<code>list_my_prs</code>, <code>get_pr_ci_status</code>, <code>refresh_tracker</code> ' +
+                '— plus a <code>triage_ci_failures</code> guided prompt.';
+            if (data && data.enabled && data.url) {
+                const url = data.url;
+                const claudeCmd = `claude mcp add --transport http ghelper ${url}`;
+                mcpModalBodyEl.innerHTML = `
+                    <p style="margin:0 0 6px;font-size:13px;">This dashboard is exposing an MCP endpoint at:</p>
+                    <pre class="lf-generated">${escapeHtml(url)}</pre>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button type="button" class="secondary btn-sm" id="mcpCopyUrlBtn">Copy URL</button>
+                        <button type="button" class="secondary btn-sm" id="mcpCopyClaudeCmdBtn">Copy Claude Code command</button>
+                    </div>
+                    <p style="margin:16px 0 0;font-size:13px;line-height:1.5;">${toolsLine}</p>
+                `;
+                document.getElementById('mcpCopyUrlBtn').onclick = () => mcpCopy(url);
+                document.getElementById('mcpCopyClaudeCmdBtn').onclick = () => mcpCopy(claudeCmd);
+            } else {
+                const cmd = 'ghelper watch --serve --mcp';
+                mcpModalBodyEl.innerHTML = `
+                    <p style="margin:0 0 6px;font-size:13px;line-height:1.5;">
+                        This server wasn't started with <code>--mcp</code>, so it isn't exposing an MCP
+                        endpoint — an AI assistant (Claude Code, Claude Desktop, ...) can't query tracked
+                        PRs or CI logs directly yet. Restart it with:
+                    </p>
+                    <pre class="lf-generated">${escapeHtml(cmd)}</pre>
+                    <button type="button" class="secondary btn-sm" id="mcpCopyCmdBtn">Copy command</button>
+                    <p style="margin:16px 0 0;font-size:12px;color:var(--muted);line-height:1.5;">
+                        Or run MCP standalone, independent of this dashboard: <code>ghelper mcp</code>
+                        (stdio transport — e.g. <code>claude mcp add ghelper -- ghelper mcp</code>).
+                    </p>
+                `;
+                document.getElementById('mcpCopyCmdBtn').onclick = () => mcpCopy(cmd);
+            }
         }
 
         function openAddTargetsModal(fetchAssigned = false) {
@@ -2730,6 +2827,7 @@
         // Initialize
         window.addEventListener('keydown', e => { if (e.altKey && e.shiftKey && e.key === 'D') debugToolsEl.hidden = !debugToolsEl.hidden; });
         refreshAuthStatus();
+        refreshMcpStatus();
         refreshTrackersView();
         setInterval(refreshTrackersView, 10000);
     

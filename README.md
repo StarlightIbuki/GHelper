@@ -114,6 +114,7 @@ You can still override the embedded client ID by setting
 | `ghelper config show \| set \| clear` | Manage per-repo defaults at `~/.ghelper.json` |
 | `ghelper config edit-log-filter` | Edit the per-repo failed-CI log-extraction filter in `$EDITOR` |
 | `ghelper config export \| import` | Back up / restore a repo's full config (requirements + log filter) |
+| `ghelper mcp` | Run an MCP server (stdio) exposing tracked PRs/CI status as AI-facing tools |
 
 `watch` is the dashboard itself. The TUI is just one front-end onto an embedded server — the same tracker model is exposed over HTTP/JSON-RPC and the web UI when `--serve` is set, and you can run it purely as a headless server with `--serve --no-tui`. Auto-rerun is a per-tracker option layered on top of the live view, not the point of the tool.
 
@@ -295,6 +296,55 @@ plus the log filter — as a single JSON bundle:
 ghelper config export -R owner/repo > config.json
 ghelper config import -R owner/repo config.json
 ```
+
+---
+
+## MCP server
+
+An [MCP](https://modelcontextprotocol.io) server exposes tracked PRs/CI status
+as tools an AI assistant (Claude Code, Claude Desktop, etc.) can call directly,
+instead of you copy-pasting CI logs into the chat. There are two ways to run
+it:
+
+- **Standalone**, over stdio — `ghelper mcp`. Meant to be launched by the MCP
+  client itself (it manages the subprocess's lifecycle). Reads the same
+  on-disk cache/tracker files as `watch`/`ls`, so it works whether or not a
+  `ghelper watch` process is also running.
+- **Embedded in the dashboard**, over HTTP — add `--mcp` to `ghelper watch
+  --serve`. Runs in the same process as the web UI on its own port
+  (`--mcp-port`, default 53211), sharing that process's live in-memory state
+  directly — no extra disk round-trip, and one long-running process serves
+  both the dashboard and any AI assistants pointed at it.
+
+Install the extra, then either:
+
+```bash
+pip install -e '.[mcp]'
+claude mcp add ghelper -- ghelper mcp                 # standalone, stdio
+# or, alongside the dashboard:
+ghelper watch --serve --no-tui --mcp -a               # http://127.0.0.1:53211/mcp
+claude mcp add --transport http ghelper http://127.0.0.1:53211/mcp
+```
+
+Tools exposed:
+
+| Tool | Purpose |
+|---|---|
+| `list_tracked_prs` | Every PR ghelper is watching, with CI status and which checks are failing |
+| `get_failing_job_log` | Grepped failure-log excerpt for one tracked PR's failing job |
+| `list_my_prs` | PRs assigned to the authenticated user (live GitHub query) |
+| `get_pr_ci_status` | Last-known cached CI status for one `owner/repo#N` |
+| `refresh_tracker` | Force a live re-check of one or all trackers against GitHub |
+
+A bundled `triage_ci_failures` prompt walks the assistant through the intended
+flow (list trackers → pull the log for anything failing → summarize root
+cause) so it doesn't have to guess the calling order from the tool
+descriptions alone.
+
+The web UI's header shows an **MCP on/off** indicator next to the tracker
+summary. Click it any time — if MCP is enabled it shows the live URL and a
+ready-to-copy `claude mcp add` command; if it's off, it shows the `--mcp`
+restart command instead of leaving you to find this section.
 
 ---
 

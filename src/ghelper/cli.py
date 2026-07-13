@@ -1862,6 +1862,31 @@ def main() -> None:
 
 
 # ---------------------------------------------------------------------------
+# mcp subcommand
+# ---------------------------------------------------------------------------
+
+@main.command("mcp")
+@click.option(
+    "-t", "--token",
+    envvar="GITHUB_TOKEN",
+    default=None,
+    callback=_optional_token_option_callback,
+    help="GitHub PAT (env: GITHUB_TOKEN; falls back to saved token from `auth`).",
+)
+def mcp_cmd(token: Optional[str]) -> None:
+    """Run an MCP server exposing tracked PRs/CI status as AI-facing tools.
+
+    Talks over stdio, so it's meant to be launched by an MCP client (e.g.
+    `claude mcp add ghelper -- ghelper mcp`) rather than run directly. Reads
+    the same on-disk cache/tracker files as `watch`/`ls`, so it works whether
+    or not a `ghelper watch` process is also running.
+    """
+    from ghelper import mcp_server
+
+    mcp_server.run(token=token)
+
+
+# ---------------------------------------------------------------------------
 # auth subcommand
 # ---------------------------------------------------------------------------
 
@@ -2321,6 +2346,20 @@ def assigned_prs_cmd(
     help="HTTP bind port when --serve is set.",
 )
 @click.option(
+    "--mcp",
+    "mcp_enabled",
+    is_flag=True,
+    default=False,
+    help="Also expose an MCP server (streamable-http) on --host:--mcp-port, sharing this process's live state.",
+)
+@click.option(
+    "--mcp-port",
+    type=int,
+    default=53211,
+    show_default=True,
+    help="MCP bind port when --mcp is set.",
+)
+@click.option(
     "--no-tui",
     is_flag=True,
     default=False,
@@ -2347,6 +2386,8 @@ def run_cmd(
     serve: bool,
     host: str,
     port: int,
+    mcp_enabled: bool,
+    mcp_port: int,
     no_tui: bool,
     quiet: bool,
 ) -> None:
@@ -2618,7 +2659,11 @@ def run_cmd(
     from ghelper.server import JSONRPCServer, create_app
     from aiohttp import web as _aiohttp_web
 
-    _rpc_server = JSONRPCServer(token=token)
+    _rpc_server = JSONRPCServer(
+        token=token,
+        mcp_enabled=mcp_enabled,
+        mcp_url=(f"http://{host}:{mcp_port}/mcp" if mcp_enabled else None),
+    )
     # Seed trackers from every CLI-resolved target so they're managed identically
     # to web-UI/RPC-added ones. auto_rerun (off unless --rerun) hands retry duty
     # to the server.
@@ -2649,6 +2694,17 @@ def run_cmd(
             await site.start()
             _rpc_server._record_event(f"HTTP listening on http://{host}:{port}")
             click.echo(f"  HTTP/JSON-RPC + web UI: http://{host}:{port}/", err=True)
+        _mcp_task: Optional[asyncio.Task] = None
+        if mcp_enabled:
+            from ghelper.mcp_server import create_mcp_server
+
+            # Shares this process's live _rpc_server (not a fresh disk-backed
+            # instance) so MCP tool calls see the same in-memory tracker state
+            # as the web UI, with no extra file round-trip.
+            fastmcp = create_mcp_server(_rpc_server, host=host, port=mcp_port)
+            _mcp_task = asyncio.create_task(fastmcp.run_streamable_http_async())
+            _rpc_server._record_event(f"MCP listening on http://{host}:{mcp_port}/mcp")
+            click.echo(f"  MCP (streamable-http): http://{host}:{mcp_port}/mcp", err=True)
         _server_ready.set()
         try:
             while True:
@@ -2656,6 +2712,8 @@ def run_cmd(
         except asyncio.CancelledError:
             pass
         finally:
+            if _mcp_task is not None:
+                _mcp_task.cancel()
             await _rpc_server.stop_background_tasks()
 
     def _server_thread_main() -> None:

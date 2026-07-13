@@ -263,14 +263,19 @@ class JSONRPCServer:
         session_path: Path = Path.home() / ".ghelper-sessions.json",
         trackers_path: Path = Path.home() / ".ghelper-trackers.json",
         repo_configs_path: Path = Path.home() / ".ghelper-repo-configs.json",
+        mcp_enabled: bool = False,
+        mcp_url: Optional[str] = None,
     ):
         """
         Initialize JSON-RPC server.
-        
+
         Args:
             token: Optional GitHub token for server-side API access
             cache_path: Path to cache file
             session_path: Path to session file
+            mcp_enabled: Whether this process also runs an embedded MCP server
+                (surfaced to the web UI via GET /mcp/status)
+            mcp_url: The embedded MCP server's URL, when mcp_enabled is True
         """
         self.token = token
         self.user_login: Optional[str] = None
@@ -278,6 +283,8 @@ class JSONRPCServer:
         self.session_path = session_path
         self.trackers_path = trackers_path
         self.repo_configs_path = repo_configs_path
+        self.mcp_enabled = mcp_enabled
+        self.mcp_url = mcp_url
         self._cache = self._load_cache()
         # Count of single-record cache appends since the last full compaction;
         # used to decide when to rewrite the JSONL log so it stays ~O(live entries).
@@ -2242,12 +2249,20 @@ def create_app(server: JSONRPCServer) -> web.Application:
     async def health(request):
         return web.json_response({"status": "ok"})
 
+    async def mcp_status(request: web.Request) -> web.Response:
+        return web.json_response({
+            "status": "ok",
+            "enabled": bool(server.mcp_enabled),
+            "url": server.mcp_url if server.mcp_enabled else None,
+        })
+
     app.router.add_get("/", web_ui)
     app.router.add_get("/add-targets", add_targets_ui)
     app.router.add_get("/auth", auth)
     app.router.add_get("/auth/status", auth_status)
     app.router.add_post("/auth/logout", auth_logout)
     app.router.add_get("/health", health)
+    app.router.add_get("/mcp/status", mcp_status)
     app.router.add_get("/debug/state", debug_state)
     app.router.add_static("/static", _WEB_DIR / "static")
 
