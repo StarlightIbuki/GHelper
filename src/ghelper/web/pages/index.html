@@ -1971,7 +1971,7 @@
             const sep = groupId.indexOf('::');
             const repo = sep === -1 ? groupId : groupId.slice(0, sep);
             const groupKey = sep === -1 ? '' : groupId.slice(sep + 2);
-            const repoList = trackerRows.filter(t => (t.repo || 'Unknown') === repo);
+            const repoList = filteredTrackerRows().filter(t => (t.repo || 'Unknown') === repo);
             // rebuild groups for that repo to find items
             const grouped = new Map();
             repoList.forEach(t => {
@@ -2041,7 +2041,7 @@
         function syncRepoCheckbox(repo) {
             const cb = document.querySelector(`.repo-select-all[data-repo="${CSS.escape(repo)}"]`);
             if (!cb) return;
-            const list = trackerRows.filter(t => (t.repo || 'Unknown') === repo);
+            const list = filteredTrackerRows().filter(t => (t.repo || 'Unknown') === repo);
             const selCount = list.filter(t => selectedTrackers.has(t.id)).length;
             if (selCount === 0) { cb.checked = false; cb.indeterminate = false; }
             else if (selCount === list.length) { cb.checked = true; cb.indeterminate = false; }
@@ -2059,7 +2059,7 @@
         };
 
         window.toggleRepoSelection = function(repo, checked) {
-            const list = trackerRows.filter(t => (t.repo || 'Unknown') === repo);
+            const list = filteredTrackerRows().filter(t => (t.repo || 'Unknown') === repo);
             list.forEach(t => {
                 if (checked) selectedTrackers.add(t.id);
                 else selectedTrackers.delete(t.id);
@@ -2263,15 +2263,19 @@
                 </div>`;
         }
 
+        function filteredTrackerRows() {
+            return statusFilter.size > 0
+                ? trackerRows.filter(t => statusFilter.has(classifyTrackerState(t)))
+                : trackerRows;
+        }
+
         function renderTrackersTree(trackers) {
             trackerRows = trackers || [];
             checkStatusTransitions(trackerRows);
             renderFilterBar();
 
             const filtering = statusFilter.size > 0;
-            const displayRows = filtering
-                ? trackerRows.filter(t => statusFilter.has(classifyTrackerState(t)))
-                : trackerRows;
+            const displayRows = filteredTrackerRows();
 
             trackerSummaryEl.textContent = !trackerRows.length
                 ? 'No trackers active.'
