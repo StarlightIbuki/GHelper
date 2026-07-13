@@ -2271,6 +2271,22 @@
 
         function renderTrackersTree(trackers) {
             trackerRows = trackers || [];
+            // GitHub repo names are case-insensitive, but trackers added via
+            // different flows (e.g. "get assigned PRs" vs. a pasted URL) can
+            // briefly carry different casings for the same repo before the
+            // canonical name is refreshed from the API. Canonicalize here so
+            // they always group together instead of splitting into separate
+            // repo cards.
+            const repoCanonical = new Map();
+            trackerRows.forEach(t => {
+                const repo = t.repo || '';
+                if (!repo) return;
+                const key = repo.toLowerCase();
+                if (!repoCanonical.has(key)) repoCanonical.set(key, repo);
+            });
+            trackerRows.forEach(t => {
+                if (t.repo) t.repo = repoCanonical.get(t.repo.toLowerCase());
+            });
             checkStatusTransitions(trackerRows);
             renderFilterBar();
 
