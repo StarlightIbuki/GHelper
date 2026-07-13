@@ -506,6 +506,7 @@ class JSONRPCServer:
                 "interval_seconds": max(5, int(interval_seconds)),
                 "active": True,
                 "auto_rerun": bool(auto_rerun),
+                "notify": True,
                 "last_detail": "",
                 "last_error": "",
                 "last_action": "created",
@@ -698,6 +699,7 @@ class JSONRPCServer:
                     "interval_seconds": int(raw.get("interval_seconds", 60) or 60),
                     "active": bool(raw.get("active", True)),
                     "auto_rerun": bool(raw.get("auto_rerun", False)),
+                    "notify": bool(raw.get("notify", True)),
                     "last_detail": str(raw.get("last_detail", "")),
                     "last_error": str(raw.get("last_error", "")),
                     "last_action": str(raw.get("last_action", "")),
@@ -1534,6 +1536,7 @@ class JSONRPCServer:
                 "interval_seconds": max(5, int(interval_seconds)),
                 "active": True,
                 "auto_rerun": bool(auto_rerun),
+                "notify": True,
                 "last_detail": "",
                 "last_error": "",
                 "last_action": "created",
@@ -1666,6 +1669,7 @@ class JSONRPCServer:
         attempts_total: Optional[int] = None,
         interval_seconds: Optional[int] = None,
         auto_rerun: Optional[bool] = None,
+        notify: Optional[bool] = None,
         ignore_jobs: Optional[list[str]] = None,
         reset_attempts: Optional[bool] = None,
     ) -> dict[str, Any]:
@@ -1678,6 +1682,8 @@ class JSONRPCServer:
                         tracker["interval_seconds"] = max(5, int(interval_seconds))
                     if auto_rerun is not None:
                         tracker["auto_rerun"] = bool(auto_rerun)
+                    if notify is not None:
+                        tracker["notify"] = bool(notify)
                     if ignore_jobs is not None:
                         tracker["ignore_jobs"] = [
                             str(x).strip()
