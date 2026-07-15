@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 pytest.importorskip("mcp", reason="mcp is an optional extra (pip install -e '.[mcp]')")
 
-from ghelper.mcp_server import _fmt_tracker_line
+from ghelper.mcp_server import _fmt_tracker_line, create_mcp_server
 
 
 def _tracker(**overrides):
@@ -47,3 +49,35 @@ def test_backport_and_paused_annotations():
     line = _fmt_tracker_line(t)
     assert "(backport → release/3.10.x)" in line
     assert "[paused]" in line
+
+
+class _FakeServer:
+    """Duck-typed stand-in for JSONRPCServer, only implementing what list_my_prs needs."""
+
+    async def _get_assigned_prs(self, repo=None, include_closed=False, include_drafts=False):
+        return {
+            "title": "Assigned PRs",
+            "entries": [
+                {"branch": "fix-1", "url": "https://github.com/org/repo/pull/42", "detail": "CI failed"},
+                {"branch": "fix-2", "url": "https://github.com/org/repo/pull/99", "detail": "CI passed"},
+            ],
+        }
+
+    async def _tracker_list(self):
+        return {
+            "trackers": [
+                # Case differs from the assigned-PR entry's URL, and repo/pr_number
+                # are unprimed (blank) — matching must go through `target`, not
+                # the possibly-stale repo/pr_number fields.
+                {"id": 7, "target": "https://github.com/Org/Repo/pull/42", "repo": "", "pr_number": 0},
+            ]
+        }
+
+
+def test_list_my_prs_annotates_tracker_id_for_tracked_entries():
+    mcp = create_mcp_server(_FakeServer())
+    blocks, _ = asyncio.run(mcp.call_tool("list_my_prs", {}))
+    text = blocks[0].text
+    assert "[tracker_id=7] [CI failed] fix-1" in text
+    assert "fix-2 — https://github.com/org/repo/pull/99" in text
+    assert "tracker_id" not in text.splitlines()[2]  # fix-2's line, untracked

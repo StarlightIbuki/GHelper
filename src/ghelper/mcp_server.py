@@ -18,13 +18,14 @@ matter) happens here rather than being left to the caller.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from ghelper.cli import _RETRY_CONCLUSIONS
-from ghelper.server import JSONRPCServer
+from ghelper.server import _PR_URL_RE, JSONRPCServer
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=True)
 WRITE = ToolAnnotations(readOnlyHint=False, idempotentHint=False, openWorldHint=True)
@@ -32,15 +33,14 @@ WRITE = ToolAnnotations(readOnlyHint=False, idempotentHint=False, openWorldHint=
 _INSTRUCTIONS = (
     "Tools for checking on GitHub pull requests and their CI runs that "
     "ghelper is tracking (or that are assigned to the current user).\n\n"
-    "Typical flow: call list_tracked_prs first to see what's being watched "
-    "and which ones have failing CI. For any tracker reported as "
-    "'CI failed', call get_failing_job_log with its tracker_id to see the "
-    "grepped failure lines before speculating about the cause. Use "
-    "list_my_prs instead when the user asks about their assigned PRs in "
-    "general, not specifically the ones ghelper is tracking. Tracked "
-    "status is normally kept fresh by a background 'ghelper watch' "
-    "process; only call refresh_tracker when the user wants a live "
-    "re-check right now."
+    "list_tracked_prs finds PRs ghelper is watching; list_my_prs finds PRs "
+    "assigned to the current user on GitHub (a PR can show up in both). "
+    "Whenever either tool reports a PR with failing CI, call "
+    "get_failing_job_log with its tracker_id to see the grepped failure "
+    "lines before speculating about the cause — list_my_prs includes a "
+    "tracker_id for any assigned PR that's also tracked. Tracked status is "
+    "normally kept fresh by a background 'ghelper watch' process; only call "
+    "refresh_tracker when the user wants a live re-check right now."
 )
 
 
@@ -128,17 +128,35 @@ def create_mcp_server(
         only reflects what's been explicitly added to ghelper's watch list. Use
         this for "what PRs do I have open" rather than "what is ghelper watching".
         Slower than list_tracked_prs since it may hit the GitHub API for
-        not-yet-cached PRs.
+        not-yet-cached PRs. Entries that are also tracked by ghelper include a
+        tracker_id — pass that straight to get_failing_job_log for any entry
+        with failing CI, no lookup needed.
         """
-        result = await server._get_assigned_prs(
-            repo=repo, include_closed=include_closed, include_drafts=include_drafts
+        result, tracked = await asyncio.gather(
+            server._get_assigned_prs(
+                repo=repo, include_closed=include_closed, include_drafts=include_drafts
+            ),
+            server._tracker_list(),
         )
         entries = result.get("entries") or []
         if not entries:
             return f"{result.get('title', 'Assigned PRs')}: none found."
+        tracker_by_key: dict[tuple[str, int], Any] = {}
+        for t in tracked.get("trackers") or []:
+            m = _PR_URL_RE.search(str(t.get("target", "") or ""))
+            if m:
+                tracker_by_key[(m.group("repo").lower(), int(m.group("num")))] = t.get("id")
         lines = [f"# {result.get('title', 'Assigned PRs')}"]
         for e in entries:
-            lines.append(f"- [{e.get('detail', '?')}] {e.get('branch', '')} — {e.get('url', '')}")
+            url = str(e.get("url", "") or "")
+            match = _PR_URL_RE.search(url)
+            tracker_id = (
+                tracker_by_key.get((match.group("repo").lower(), int(match.group("num"))))
+                if match
+                else None
+            )
+            prefix = f"[tracker_id={tracker_id}] " if tracker_id is not None else ""
+            lines.append(f"- {prefix}[{e.get('detail', '?')}] {e.get('branch', '')} — {url}")
         return "\n".join(lines)
 
     @mcp.tool(annotations=READ_ONLY)
