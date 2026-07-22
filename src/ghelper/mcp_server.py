@@ -34,13 +34,16 @@ _INSTRUCTIONS = (
     "Tools for checking on GitHub pull requests and their CI runs that "
     "ghelper is tracking (or that are assigned to the current user).\n\n"
     "list_tracked_prs finds PRs ghelper is watching; list_my_prs finds PRs "
-    "assigned to the current user on GitHub (a PR can show up in both). "
-    "Whenever either tool reports a PR with failing CI, call "
-    "get_failing_job_log with its tracker_id to see the grepped failure "
-    "lines before speculating about the cause — list_my_prs includes a "
-    "tracker_id for any assigned PR that's also tracked. Tracked status is "
-    "normally kept fresh by a background 'ghelper watch' process; only call "
-    "refresh_tracker when the user wants a live re-check right now."
+    "assigned to the current user on GitHub; get_pr_ci_status looks up one "
+    "specific PR by number (a PR can show up in more than one of these). "
+    "Every tool that identifies a single PR takes pr_number (plus an "
+    "optional repo, only needed if that PR number is tracked in more than "
+    "one repo) — there's no separate id to look up first. Whenever a PR is "
+    "reported with failing CI, call get_failing_job_log with that same "
+    "pr_number to see the grepped failure lines before speculating about "
+    "the cause. Tracked status is normally kept fresh by a background "
+    "'ghelper watch' process; only call refresh_tracker when the user wants "
+    "a live re-check right now."
 )
 
 
@@ -49,7 +52,7 @@ def _fmt_tracker_line(t: dict[str, Any]) -> str:
     pr_number = t.get("pr_number") or 0
     title = str(t.get("pr_title") or "").strip()
     detail = str(t.get("last_detail") or "unknown")
-    label = f"#{t.get('id')} {repo}#{pr_number}" + (f" — {title}" if title else "")
+    label = f"{repo}#{pr_number}" + (f" — {title}" if title else "")
     line = f"- {label}: **{detail}**"
     if str(t.get("backport_target") or ""):
         line += f" (backport → {t['backport_target']})"
@@ -61,10 +64,29 @@ def _fmt_tracker_line(t: dict[str, Any]) -> str:
     ]
     if failing:
         names = ", ".join(sorted({fj for j in failing for fj in j.get("failed_jobs", [])}))
-        line += f"\n  failing checks: {names} — call get_failing_job_log(tracker_id={t.get('id')}) for details"
+        line += f"\n  failing checks: {names} — call get_failing_job_log(pr_number={pr_number}, repo=\"{repo}\") for details"
     if t.get("last_error"):
         line += f"\n  error: {t['last_error']}"
     return line
+
+
+def _matching_trackers(
+    trackers: list[dict[str, Any]], pr_number: int, repo: Optional[str]
+) -> list[dict[str, Any]]:
+    """Trackers whose repo+pr_number match, filtered by *repo* if given (case-insensitive)."""
+    out = []
+    for t in trackers:
+        if int(t.get("pr_number") or 0) != pr_number:
+            continue
+        if repo is not None and str(t.get("repo") or "").lower() != repo.lower():
+            continue
+        out.append(t)
+    return out
+
+
+def _ambiguous_tracker_error(pr_number: int, matches: list[dict[str, Any]]) -> str:
+    repos = ", ".join(sorted({str(t.get("repo") or "?") for t in matches}))
+    return f"#{pr_number} is tracked in more than one repo ({repos}) — pass repo= to disambiguate."
 
 
 def create_mcp_server(
@@ -95,14 +117,25 @@ def create_mcp_server(
         return "\n".join(_fmt_tracker_line(t) for t in trackers)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_failing_job_log(tracker_id: int, run_id: Optional[int] = None) -> str:
+    async def get_failing_job_log(
+        pr_number: int, repo: Optional[str] = None, run_id: Optional[int] = None
+    ) -> str:
         """Fetch and grep the log for a tracked PR's failing CI job.
 
-        Downloads the failing job's log (once; cached after), applies the repo's
-        configured grep/context rules, and returns the matching lines. Pass the
-        tracker_id from list_tracked_prs. Omit run_id to use the tracker's first
-        recorded failing run.
+        Identify the PR by pr_number alone; pass repo ("owner/name") too only if
+        that PR number happens to be tracked in more than one repo. Downloads
+        the failing job's log (once; cached after), applies the repo's
+        configured grep/context rules, and returns the matching lines. Omit
+        run_id to use the tracker's first recorded failing run.
         """
+        tracked = await server._tracker_list()
+        matches = _matching_trackers(tracked.get("trackers") or [], pr_number, repo)
+        if not matches:
+            scope = f"{repo}#{pr_number}" if repo else f"#{pr_number}"
+            return f"No tracked PR matches {scope}."
+        if len(matches) > 1:
+            return _ambiguous_tracker_error(pr_number, matches)
+        tracker_id = int(matches[0].get("id", 0) or 0)
         result = await server._tracker_log_excerpt(tracker_id, run_id)
         if result.get("error"):
             return f"Could not get a log excerpt: {result['error']}"
@@ -128,9 +161,9 @@ def create_mcp_server(
         only reflects what's been explicitly added to ghelper's watch list. Use
         this for "what PRs do I have open" rather than "what is ghelper watching".
         Slower than list_tracked_prs since it may hit the GitHub API for
-        not-yet-cached PRs. Entries that are also tracked by ghelper include a
-        tracker_id — pass that straight to get_failing_job_log for any entry
-        with failing CI, no lookup needed.
+        not-yet-cached PRs. Entries marked [tracked] are also watched by
+        ghelper — for those, pass the PR's number (and repo, from its URL) to
+        get_failing_job_log if CI is failing, no lookup needed.
         """
         result, tracked = await asyncio.gather(
             server._get_assigned_prs(
@@ -141,33 +174,49 @@ def create_mcp_server(
         entries = result.get("entries") or []
         if not entries:
             return f"{result.get('title', 'Assigned PRs')}: none found."
-        tracker_by_key: dict[tuple[str, int], Any] = {}
-        for t in tracked.get("trackers") or []:
-            m = _PR_URL_RE.search(str(t.get("target", "") or ""))
-            if m:
-                tracker_by_key[(m.group("repo").lower(), int(m.group("num")))] = t.get("id")
+        tracked_keys = {
+            (str(t.get("repo") or "").lower(), int(t.get("pr_number") or 0))
+            for t in tracked.get("trackers") or []
+        }
         lines = [f"# {result.get('title', 'Assigned PRs')}"]
         for e in entries:
             url = str(e.get("url", "") or "")
             match = _PR_URL_RE.search(url)
-            tracker_id = (
-                tracker_by_key.get((match.group("repo").lower(), int(match.group("num"))))
-                if match
-                else None
+            is_tracked = bool(
+                match and (match.group("repo").lower(), int(match.group("num"))) in tracked_keys
             )
-            prefix = f"[tracker_id={tracker_id}] " if tracker_id is not None else ""
+            prefix = "[tracked] " if is_tracked else ""
             lines.append(f"- {prefix}[{e.get('detail', '?')}] {e.get('branch', '')} — {url}")
         return "\n".join(lines)
 
     @mcp.tool(annotations=READ_ONLY)
-    async def get_pr_ci_status(repo: str, pr_number: int) -> str:
-        """Get the last-known CI status for one specific PR by repo and number.
+    async def get_pr_ci_status(pr_number: int, repo: Optional[str] = None) -> str:
+        """Get the last-known CI status for one specific PR by number.
 
-        repo is "owner/name" (e.g. "kong/kong"). Only returns cached data (no live
-        GitHub call) — the PR must have been seen before via list_my_prs,
-        list_tracked_prs, or a live `ghelper` process. Returns a not-found message
-        if nothing is cached yet.
+        repo ("owner/name", e.g. "kong/kong") is optional — only pass it if
+        that PR number is tracked in more than one repo, or to look up a PR
+        that isn't tracked (checking the untracked-PR cache always needs a
+        repo). Only returns cached data (no live GitHub call) — the PR must
+        have been seen before via list_my_prs, list_tracked_prs, or a live
+        `ghelper` process.
+
+        If this PR is tracked by ghelper, the result includes, when CI is
+        failing, the failing check names — pass this same pr_number (and
+        repo, if you gave one) straight to get_failing_job_log, no separate
+        lookup needed.
         """
+        tracked = await server._tracker_list()
+        matches = _matching_trackers(tracked.get("trackers") or [], pr_number, repo)
+        if len(matches) == 1:
+            return _fmt_tracker_line(matches[0])
+        if len(matches) > 1:
+            return _ambiguous_tracker_error(pr_number, matches)
+
+        if not repo:
+            return (
+                f"No tracker matches #{pr_number}, and repo wasn't given so the "
+                'untracked-PR cache can\'t be checked — pass repo= (e.g. "kong/kong").'
+            )
         status = await server._get_pr_status(repo, pr_number)
         if status is None:
             return (
@@ -178,24 +227,37 @@ def create_mcp_server(
         line = f"{repo}#{pr_number}{title}: **{status.get('detail', 'unknown')}**"
         if status.get("backport_target"):
             line += f" (backport → {status['backport_target']})"
+        line += "\n  (not tracked by ghelper — get_failing_job_log won't find it)"
         return line
 
     @mcp.tool(annotations=WRITE)
-    async def refresh_tracker(tracker_id: Optional[int] = None) -> str:
-        """Force an immediate live re-check of one (or, if omitted, every) tracked PR against GitHub.
+    async def refresh_tracker(pr_number: Optional[int] = None, repo: Optional[str] = None) -> str:
+        """Force an immediate live re-check of one PR (by number), or every tracked PR if pr_number is omitted.
 
-        Use only when the user explicitly wants a fresh check right now — normal
-        polling from a running `ghelper watch` process keeps trackers current
-        without this. Calls GitHub's API directly, so it's slower than the other
-        read tools.
+        repo is optional — only needed if pr_number is tracked in more than one
+        repo. Use only when the user explicitly wants a fresh check right now —
+        normal polling from a running `ghelper watch` process keeps trackers
+        current without this. Calls GitHub's API directly, so it's slower than
+        the other read tools.
         """
+        tracker_id: Optional[int] = None
+        if pr_number is not None:
+            tracked = await server._tracker_list()
+            matches = _matching_trackers(tracked.get("trackers") or [], pr_number, repo)
+            if not matches:
+                scope = f"{repo}#{pr_number}" if repo else f"#{pr_number}"
+                return f"No tracker found for {scope}."
+            if len(matches) > 1:
+                return _ambiguous_tracker_error(pr_number, matches)
+            tracker_id = int(matches[0].get("id", 0) or 0)
+
         await server._tracker_refresh(tracker_id)
         result = await server._tracker_list()
         trackers = result.get("trackers") or []
         if tracker_id is not None:
-            trackers = [t for t in trackers if int(t.get("id", 0) or 0) == int(tracker_id)]
+            trackers = [t for t in trackers if int(t.get("id", 0) or 0) == tracker_id]
         if not trackers:
-            return f"No tracker found with id {tracker_id}."
+            return f"No tracker found for #{pr_number}."
         return "\n".join(_fmt_tracker_line(t) for t in trackers)
 
     @mcp.prompt()
@@ -205,7 +267,8 @@ def create_mcp_server(
             "Use ghelper's tools to triage CI failures:\n"
             "1. Call list_tracked_prs to see every tracked PR and its status.\n"
             "2. For each one reported as CI failed, call get_failing_job_log with "
-            "its tracker_id to see the actual grepped failure lines.\n"
+            "its pr_number (and repo, only if that number is tracked in more than "
+            "one repo) to see the actual grepped failure lines.\n"
             "3. Summarize the likely root cause per PR from the log excerpt — "
             "don't guess without reading it.\n"
             "4. If a PR isn't in the tracked list but the user mentions it, use "
