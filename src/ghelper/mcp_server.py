@@ -70,15 +70,34 @@ def _fmt_tracker_line(t: dict[str, Any]) -> str:
     return line
 
 
+def _tracker_key(t: dict[str, Any]) -> Optional[tuple[str, int]]:
+    """(repo, pr_number) for a tracker, lowercased.
+
+    Freshly-added trackers only get `repo`/`pr_number` populated after their
+    first successful poll — until then, fall back to parsing `target` so a
+    just-added tracker is still recognized before `ghelper watch` has caught
+    up with it.
+    """
+    repo = str(t.get("repo") or "").strip()
+    pr_number = int(t.get("pr_number") or 0)
+    if repo and pr_number:
+        return (repo.lower(), pr_number)
+    match = _PR_URL_RE.search(str(t.get("target") or ""))
+    if match:
+        return (match.group("repo").lower(), int(match.group("num")))
+    return None
+
+
 def _matching_trackers(
     trackers: list[dict[str, Any]], pr_number: int, repo: Optional[str]
 ) -> list[dict[str, Any]]:
     """Trackers whose repo+pr_number match, filtered by *repo* if given (case-insensitive)."""
     out = []
     for t in trackers:
-        if int(t.get("pr_number") or 0) != pr_number:
+        key = _tracker_key(t)
+        if key is None or key[1] != pr_number:
             continue
-        if repo is not None and str(t.get("repo") or "").lower() != repo.lower():
+        if repo is not None and key[0] != repo.lower():
             continue
         out.append(t)
     return out
@@ -175,8 +194,7 @@ def create_mcp_server(
         if not entries:
             return f"{result.get('title', 'Assigned PRs')}: none found."
         tracked_keys = {
-            (str(t.get("repo") or "").lower(), int(t.get("pr_number") or 0))
-            for t in tracked.get("trackers") or []
+            key for t in (tracked.get("trackers") or []) if (key := _tracker_key(t)) is not None
         }
         lines = [f"# {result.get('title', 'Assigned PRs')}"]
         for e in entries:

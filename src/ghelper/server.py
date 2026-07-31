@@ -127,6 +127,18 @@ def _normalize_target_url(target: str) -> str:
     start, end = match.span("repo")
     return text[:start] + canonical_repo + text[end:]
 
+def _repo_config_key(repo: str) -> str:
+    """Canonicalize a repo string for use as a ``_repo_configs`` dict key.
+
+    GitHub treats owner/repo as case-insensitive, but trackers can carry
+    different casings for the same repo (pasted URL casing vs. GitHub's
+    canonical `full_name`, which is only adopted after a successful poll).
+    Lowercasing here keeps every read/write of `_repo_configs` on the same
+    key regardless of which casing a given tracker currently has.
+    """
+    return str(repo or "").strip().lower()
+
+
 _GITHUB_OAUTH_TOKEN_URL = "https://github.com/login/oauth/access_token"
 _DEFAULT_GITHUB_CLIENT_ID = "Ov23lio3O4l5m3CE589o"
 _GITHUB_CLIENT_ID_ENV = "GHELPER_GITHUB_CLIENT_ID"
@@ -330,7 +342,7 @@ class JSONRPCServer:
         The per-tracker ``ignore_jobs`` list is always appended for both.
         """
         repo = str(tracker.get("repo", "") or "")
-        repo_cfg = self._repo_configs.get(repo, {})
+        repo_cfg = self._repo_configs.get(_repo_config_key(repo), {})
         is_backport = bool(tracker.get("is_backport", False))
         repo_ignore_key = "backport_ignore_jobs" if is_backport else "ignore_jobs"
         repo_ignore = repo_cfg.get(repo_ignore_key, []) or []
@@ -760,7 +772,12 @@ class JSONRPCServer:
             for repo, cfg in data.items():
                 if not isinstance(cfg, dict):
                     continue
-                result[str(repo)] = {
+                # Legacy files may have mixed-case keys for the same repo
+                # (e.g. "Kong/kong" and "kong/kong"); merge them under the
+                # normalized key so lookups elsewhere always hit.
+                key = _repo_config_key(repo)
+                merged = dict(result.get(key, {}))
+                merged.update({
                     "ignore_jobs": [
                         str(x).strip()
                         for x in (cfg.get("ignore_jobs", []) if isinstance(cfg.get("ignore_jobs", []), list) else [])
@@ -783,7 +800,8 @@ class JSONRPCServer:
                         for x in (cfg.get("backport_required_labels", []) if isinstance(cfg.get("backport_required_labels", []), list) else [])
                         if str(x).strip()
                     ],
-                }
+                })
+                result[key] = merged
             return result
         except Exception as exc:
             logger.error("Failed to load repo configs: %s", exc)
@@ -1009,7 +1027,7 @@ class JSONRPCServer:
                 ]
             except Exception:
                 tracker["labels"] = tracker.get("labels") or []
-            repo_cfg = self._repo_configs.get(repo_name, {})
+            repo_cfg = self._repo_configs.get(_repo_config_key(repo_name), {})
             req_reviews_key = "backport_required_reviews" if is_backport else "required_reviews"
             req_reviews = int(repo_cfg.get(req_reviews_key, 0) or 0)
             if req_reviews > 0:
@@ -1714,7 +1732,7 @@ class JSONRPCServer:
 
     async def _repo_config_get(self, repo: str) -> dict[str, Any]:
         repo = str(repo or "").strip()
-        cfg = self._repo_configs.get(repo, {})
+        cfg = self._repo_configs.get(_repo_config_key(repo), {})
         return {
             "repo": repo,
             "ignore_jobs": list(cfg.get("ignore_jobs", [])),
@@ -1738,7 +1756,8 @@ class JSONRPCServer:
         repo = str(repo or "").strip()
         if not repo:
             raise JSONRPCError(self.INVALID_PARAMS, "repo is required")
-        cfg = dict(self._repo_configs.get(repo, {}))
+        repo_key = _repo_config_key(repo)
+        cfg = dict(self._repo_configs.get(repo_key, {}))
         if ignore_jobs is not None:
             cfg["ignore_jobs"] = [str(x).strip() for x in ignore_jobs if str(x).strip()]
         if required_reviews is not None:
@@ -1751,13 +1770,13 @@ class JSONRPCServer:
             cfg["backport_required_reviews"] = max(0, int(backport_required_reviews))
         if backport_required_labels is not None:
             cfg["backport_required_labels"] = [str(x).strip() for x in backport_required_labels if str(x).strip()]
-        self._repo_configs[repo] = cfg
+        self._repo_configs[repo_key] = cfg
         self._save_repo_configs()
         # Recompute last_detail for every tracker in this repo so the change
         # takes effect immediately without waiting for the next poll cycle.
         with self._tracker_lock:
             for tracker in self._trackers:
-                if str(tracker.get("repo", "")).strip() == repo:
+                if _repo_config_key(tracker.get("repo", "")) == repo_key:
                     if self._recompute_detail(tracker):
                         tracker["last_action"] = "status-recomputed"
             self._save_trackers()

@@ -822,7 +822,15 @@
         const normalizeAssignedUrl = normalizeUrl;
         
         let trackerRows = [];
-        let repoConfigs = {};  // repo -> { ignore_jobs: string[] }
+        let repoConfigs = {};  // lowercased repo -> { ignore_jobs: string[] }
+
+        // The server keys repoConfigs by lowercased repo (GitHub repo names are
+        // case-insensitive), but `t.repo`/`repo` values displayed in the UI can
+        // carry other casings. Always look up case-insensitively so saved
+        // settings (e.g. ignored CI jobs) are found regardless of casing.
+        function getRepoConfig(repo) {
+            return repoConfigs[(repo || '').toLowerCase()] || {};
+        }
         const trackerNotifyState = new Map(); // tracker id -> last classifyTrackerState(), for green/red transition detection
         let notificationsEnabled = localStorage.getItem('ghelperNotifyEnabled') === '1';
         const expandedBackportGroups = new Set();
@@ -981,7 +989,7 @@
 
         async function openRepoConfigModal(repo) {
             _repoConfigActiveRepo = repo;
-            const cfg = repoConfigs[repo] || {};
+            const cfg = getRepoConfig(repo);
             document.getElementById('repoConfigTitle').textContent = repo;
             document.getElementById('repo-config-ignore').value = (cfg.ignore_jobs || []).join('\n');
             document.getElementById('repo-config-req-reviews').value = cfg.required_reviews ?? 0;
@@ -1732,7 +1740,7 @@
             if (/closed/.test(detail)) return 'closed';
             if (/passed|success/.test(detail)) {
                 // Also check client-side review / label requirements
-                const cfg = repoConfigs[t.repo] || {};
+                const cfg = getRepoConfig(t.repo);
                 const isBp = Boolean(t.is_backport);
                 const reqRev = Number(isBp ? cfg.backport_required_reviews : cfg.required_reviews) || 0;
                 const reqLbl = (isBp ? cfg.backport_required_labels : cfg.required_labels) || [];
@@ -1762,7 +1770,7 @@
             if (/in.progress|running|fetching/.test(detail)) return { cls: 'running', label: 'Running' };
             if (/pending/.test(detail))          return { cls: 'pending', label: 'Pending' };
             if (/passed|success|all pass/.test(detail)) {
-                const cfg = repoConfigs[t.repo] || {};
+                const cfg = getRepoConfig(t.repo);
                 const isBp = Boolean(t.is_backport);
                 const reqRev = Number(isBp ? cfg.backport_required_reviews : cfg.required_reviews) || 0;
                 const reqLbl = (isBp ? cfg.backport_required_labels : cfg.required_labels) || [];
@@ -2162,7 +2170,7 @@
 
             // Build effective ignore set for this tracker (backport-aware)
             const _isBpRow = Boolean(t.is_backport);
-            const _rowCfg = repoConfigs[t.repo] || {};
+            const _rowCfg = getRepoConfig(t.repo);
             const _repoIgnoreList = _isBpRow ? (_rowCfg.backport_ignore_jobs || []) : (_rowCfg.ignore_jobs || []);
             const effectiveIgnore = new Set([
                 ..._repoIgnoreList.map(x => x.toLowerCase().trim()).filter(Boolean),
@@ -2534,7 +2542,7 @@
             logExpanded.clear();
 
             if (data && !data.error) {
-                repoConfigs[repo] = {
+                repoConfigs[repo.toLowerCase()] = {
                     ignore_jobs: ignoreJobs,
                     required_reviews: requiredReviews,
                     required_labels: requiredLabels,
@@ -2631,7 +2639,7 @@
 
             // Logs are folded by default and fetched only when the user clicks a
             // failing row — no eager downloading on render.
-            const cfg = repoConfigs[t.repo] || {};
+            const cfg = getRepoConfig(t.repo);
             const isBp = Boolean(t.is_backport);
             const reqReviews = Number(isBp ? cfg.backport_required_reviews : cfg.required_reviews) || 0;
             const reqLabels  = (isBp ? cfg.backport_required_labels : cfg.required_labels) || [];
@@ -2783,7 +2791,7 @@
         }
 
         function getIgnoredFailingJobNames(t) {
-            const cfg = repoConfigs[t.repo] || {};
+            const cfg = getRepoConfig(t.repo);
             const isBackport = Boolean(t.is_backport);
             const repoIgnoreList = isBackport
                 ? (cfg.backport_ignore_jobs || [])
@@ -2828,7 +2836,7 @@
             }
 
             // Review and label requirements — pick backport vs regular config
-            const cfg = repoConfigs[t.repo] || {};
+            const cfg = getRepoConfig(t.repo);
             const isBackport = Boolean(t.is_backport);
             const reqReviews = Number(isBackport ? cfg.backport_required_reviews : cfg.required_reviews) || 0;
             const reqLabels = Array.isArray(isBackport ? cfg.backport_required_labels : cfg.required_labels)

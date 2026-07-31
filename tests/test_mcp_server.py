@@ -41,7 +41,7 @@ def test_failing_tracker_lists_failing_checks_with_hint():
     line = _fmt_tracker_line(t)
     assert "**CI failed**" in line
     assert "failing checks: unit-tests" in line
-    assert "get_failing_job_log(tracker_id=1)" in line
+    assert 'get_failing_job_log(pr_number=42, repo="org/repo")' in line
 
 
 def test_backport_and_paused_annotations():
@@ -74,10 +74,10 @@ class _FakeServer:
         }
 
 
-def test_list_my_prs_annotates_tracker_id_for_tracked_entries():
+def test_list_my_prs_annotates_tracked_entries():
     mcp = create_mcp_server(_FakeServer())
     blocks, _ = asyncio.run(mcp.call_tool("list_my_prs", {}))
     text = blocks[0].text
-    assert "[tracker_id=7] [CI failed] fix-1" in text
+    assert "[tracked] [CI failed] fix-1" in text
     assert "fix-2 — https://github.com/org/repo/pull/99" in text
-    assert "tracker_id" not in text.splitlines()[2]  # fix-2's line, untracked
+    assert "[tracked]" not in text.splitlines()[2]  # fix-2's line, untracked
