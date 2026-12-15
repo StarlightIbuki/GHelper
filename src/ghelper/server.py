@@ -24,6 +24,7 @@ from aiohttp import web
 import click
 from github import Github
 
+from ghelper.graphql import fetch_pr_snapshots
 from ghelper.cli import (
     _collect_assigned_pr_entries,
     _collect_failed_jobs,
@@ -42,6 +43,8 @@ from ghelper.cli import (
     _log_filter_preview as _cli_log_filter_preview,
     _log_filter_to_struct,
     _parse_log_filter,
+    _get_repo_lazy,
+    _new_github,
     _pick_pr_status,
     _resolve_session_ref,
     _select_failed_jobs,
@@ -57,6 +60,8 @@ from ghelper.cli import (
 )
 
 logger = logging.getLogger(__name__)
+
+_TRACKER_UPDATE_CONCURRENCY = 8
 
 
 def _detail_from_cached_jobs(jobs: list[dict], ignored: set[str]) -> str:
@@ -207,7 +212,7 @@ def _apply_token(server: "JSONRPCServer", token: str) -> str:
     if not token:
         raise click.ClickException("Token is required.")
     server.token = token
-    server._gh = Github(token)
+    server._gh = _new_github(token)
     os.environ["GITHUB_TOKEN"] = token
     server.user_login = server._gh.get_user().login
     # Persist so the token survives a restart (same as _apply_gh_token in cli.py).
@@ -305,7 +310,7 @@ class JSONRPCServer:
         # auth=Auth.Token(...), but we keep it for compatibility with the older
         # PyGithub releases (>=2.0) our floor allows. The DeprecationWarning is
         # expected and harmless.
-        self._gh: Optional[Github] = Github(token) if token else None
+        self._gh: Optional[Github] = _new_github(token) if token else None
         if token:
             try:
                 self.user_login = self._gh.get_user().login if self._gh else None
@@ -314,6 +319,9 @@ class JSONRPCServer:
         # Re-entrant lock so sync (CLI thread) and async (event-loop thread) paths
         # can both safely mutate _trackers.
         self._tracker_lock = threading.RLock()
+        # Guards _cache mutation + JSONL append/compaction, which concurrent
+        # tracker updates (worker threads) and _push_status all touch.
+        self._cache_lock = threading.RLock()
         self._trackers = self._load_trackers()
         self._repo_configs: dict[str, dict] = self._load_repo_configs()
         self._rehydrate_trackers_from_cache()
@@ -853,25 +861,65 @@ class JSONRPCServer:
                     continue
                 due.append(tracker)
 
-        for tracker in due:
-            try:
-                await asyncio.to_thread(self._update_tracker, tracker)
-            except Exception:
-                logger.exception("Tracker %s update raised", tracker.get("id"))
-                tracker["last_error"] = "internal error"
-                tracker["last_action"] = "update-failed"
-                self._record_event(f"tracker {tracker.get('id')} update failed")
-            tracker["next_check_ts"] = time.time() + max(
-                5, int(tracker.get("interval_seconds", 60) or 60)
-            )
+        if due:
+            await self._update_trackers_concurrently(due)
             changed = True
 
         if changed:
             with self._tracker_lock:
                 self._save_trackers()
 
-    def _update_tracker(self, tracker: dict[str, Any]) -> bool:
-        """Synchronous tracker refresh — caller must run in a worker thread."""
+    async def _prefetch_snapshots(self, trackers: list[dict[str, Any]]) -> dict[Any, Any]:
+        """One batched GraphQL fetch for *trackers*; PRs it can't resolve use REST."""
+        if not self._gh or not self.token:
+            return {}
+        targets = []
+        for tracker in trackers:
+            match = _PR_URL_RE.search(str(tracker.get("target", "")))
+            if match:
+                targets.append((match.group("repo"), int(match.group("num"))))
+        if not targets:
+            return {}
+        gh = self._gh
+        try:
+            return await asyncio.to_thread(
+                fetch_pr_snapshots, self.token, targets, lambda name: _get_repo_lazy(gh, name)
+            )
+        except Exception:
+            logger.exception("Batched GraphQL fetch failed; using per-PR REST calls")
+            return {}
+
+    async def _update_trackers_concurrently(self, trackers: list[dict[str, Any]]) -> None:
+        """Refresh *trackers* in parallel; each GitHub round-trip is ~0.5s, so serial
+        polling scales linearly with the tracker count."""
+        snapshots = await self._prefetch_snapshots(trackers)
+        sem = asyncio.Semaphore(_TRACKER_UPDATE_CONCURRENCY)
+
+        async def _one(tracker: dict[str, Any]) -> None:
+            async with sem:
+                try:
+                    snapshot = None
+                    match = _PR_URL_RE.search(str(tracker.get("target", "")))
+                    if match:
+                        snapshot = snapshots.get((match.group("repo").lower(), int(match.group("num"))))
+                    await asyncio.to_thread(self._update_tracker, tracker, snapshot)
+                except Exception:
+                    logger.exception("Tracker %s update raised", tracker.get("id"))
+                    tracker["last_error"] = "internal error"
+                    tracker["last_action"] = "update-failed"
+                    self._record_event(f"tracker {tracker.get('id')} update failed")
+                tracker["next_check_ts"] = time.time() + max(
+                    5, int(tracker.get("interval_seconds", 60) or 60)
+                )
+
+        await asyncio.gather(*(_one(t) for t in trackers))
+
+    def _update_tracker(self, tracker: dict[str, Any], snapshot: Any = None) -> bool:
+        """Synchronous tracker refresh — caller must run in a worker thread.
+
+        *snapshot* is a pre-fetched PR (see ghelper.graphql); without it the PR
+        and its workflow runs are fetched over REST.
+        """
         target = str(tracker.get("target", "")).strip()
         tracker["last_updated"] = time.time()
 
@@ -910,13 +958,17 @@ class JSONRPCServer:
             tracker["last_action"] = "invalid-target"
             return True
         try:
-            repo = self._gh.get_repo(repo_name)
+            repo = _get_repo_lazy(self._gh, repo_name)
+            pr = snapshot if snapshot is not None else repo.get_pull(pr_number)
             # GitHub treats owner/repo case-insensitively; adopt the canonical
-            # full_name so trackers added under different casings group together.
-            canonical_repo = str(getattr(repo, "full_name", "") or repo_name) or repo_name
-            if canonical_repo and canonical_repo != repo_name:
+            # full_name (carried in the PR payload) so trackers added under
+            # different casings group together.
+            canonical_repo = str(
+                getattr(getattr(getattr(pr, "base", None), "repo", None), "full_name", "")
+                or repo_name
+            )
+            if canonical_repo != repo_name:
                 repo_name = canonical_repo
-            pr = repo.get_pull(pr_number)
             body = str(getattr(pr, "body", "") or "")
             title = str(getattr(pr, "title", "") or "")
             branch = str(getattr(getattr(pr, "head", None), "ref", "") or "")
@@ -926,7 +978,16 @@ class JSONRPCServer:
             is_backport = base_branch.lower() not in ("master", "main", "")
             tracker["is_backport"] = is_backport
             _effective_ignore = self._effective_ignore_for(tracker)
-            detail = _pick_pr_status(repo, pr, _effective_ignore)
+            if snapshot is not None:
+                runs = list(snapshot.runs)
+            else:
+                try:
+                    runs = list(repo.get_workflow_runs(head_sha=pr.head.sha))
+                except Exception:
+                    runs = []
+            # ignore_jobs is applied below from the per-run failed_jobs, so skip
+            # _pick_pr_status's own per-failed-run job lookups.
+            detail = _pick_pr_status(repo, pr, None, runs=runs)
             meta = _build_pr_display_meta(title, branch, body)
             backport_target = _normalize_backport_target(meta.get("backport_target", ""))
             if is_backport and not backport_target:
@@ -940,31 +1001,27 @@ class JSONRPCServer:
             tracker["backport_target"] = backport_target
             tracker["backport_source_pr"] = int(meta.get("backport_source_pr", 0) or 0)
 
-            prs = self._cache.setdefault("prs", {})
-            if not isinstance(prs, dict):
-                self._cache["prs"] = {}
-                prs = self._cache["prs"]
             # Authoritative sync: each poll overwrites the entry with a freshly
             # computed CI verdict and a new ts, so the cache never goes stale for
             # a live tracker (the CLI's TTL only bounds one-shot reads).
             pr_key = "%s#%d" % (repo_name, pr_number)
-            prs[pr_key] = {
-                "ts": time.time(),
-                "branch": branch,
-                "detail": detail,
-                "title": title,
-                "source_pr": int(meta.get("backport_source_pr", 0) or 0),
-                "backport_target": backport_target,
-                "is_merged": bool(getattr(pr, "merged", False)),
-            }
-            entry = prs[pr_key]
-            _evict_pr_cache_fifo(prs)
-            self._persist_cache_record("pr", pr_key, entry)
-
-            try:
-                runs = list(repo.get_workflow_runs(head_sha=pr.head.sha))
-            except Exception:
-                runs = []
+            with self._cache_lock:
+                prs = self._cache.setdefault("prs", {})
+                if not isinstance(prs, dict):
+                    self._cache["prs"] = {}
+                    prs = self._cache["prs"]
+                prs[pr_key] = {
+                    "ts": time.time(),
+                    "branch": branch,
+                    "detail": detail,
+                    "title": title,
+                    "source_pr": int(meta.get("backport_source_pr", 0) or 0),
+                    "backport_target": backport_target,
+                    "is_merged": bool(getattr(pr, "merged", False)),
+                }
+                entry = prs[pr_key]
+                _evict_pr_cache_fifo(prs)
+                self._persist_cache_record("pr", pr_key, entry)
 
             # A single workflow file can produce multiple runs for the same SHA
             # (e.g. when triggered by both `push` and `pull_request`). Keep only
@@ -1337,22 +1394,23 @@ class JSONRPCServer:
         """Push PR status update from JS/client"""
         try:
             key = f"{repo}#{pr_number}"
-            prs = self._cache.setdefault("prs", {})
-            if not isinstance(prs, dict):
-                self._cache["prs"] = {}
-                prs = self._cache["prs"]
+            with self._cache_lock:
+                prs = self._cache.setdefault("prs", {})
+                if not isinstance(prs, dict):
+                    self._cache["prs"] = {}
+                    prs = self._cache["prs"]
 
-            prs[key] = {
-                "ts": time.time(),
-                "branch": branch,
-                "detail": detail,
-                "title": title,
-                "source_pr": source_pr,
-                "is_merged": is_merged,
-            }
-            entry = prs[key]
-            _evict_pr_cache_fifo(prs)
-            self._persist_cache_record("pr", key, entry)
+                prs[key] = {
+                    "ts": time.time(),
+                    "branch": branch,
+                    "detail": detail,
+                    "title": title,
+                    "source_pr": source_pr,
+                    "is_merged": is_merged,
+                }
+                entry = prs[key]
+                _evict_pr_cache_fifo(prs)
+                self._persist_cache_record("pr", key, entry)
             logger.info("Pushed status for %s", key)
             return {"ack": True, "key": key}
         except Exception as e:
@@ -1408,7 +1466,7 @@ class JSONRPCServer:
             )
 
         try:
-            gh = self._gh or Github(self.token)
+            gh = self._gh or _new_github(self.token)
             title, entries, metadata = await asyncio.to_thread(
                 _collect_assigned_pr_entries,
                 gh,
@@ -1864,7 +1922,7 @@ class JSONRPCServer:
         Runs off the event loop via to_thread.
         """
         log_filter = _parse_log_filter(log_filter_text)
-        gh = self._gh or (Github(self.token) if self.token else None)
+        gh = self._gh or (_new_github(self.token) if self.token else None)
         if gh is None:
             return {"run_id": run_id, "error": "no GitHub token configured", "lines": []}
         try:
@@ -1987,16 +2045,7 @@ class JSONRPCServer:
                 if tracker_id is None or int(tracker.get("id", 0) or 0) == int(tracker_id)
             ]
 
-        for tracker in selected:
-            try:
-                await asyncio.to_thread(self._update_tracker, tracker)
-            except Exception:
-                logger.exception("Tracker %s manual refresh raised", tracker.get("id"))
-                tracker["last_error"] = "internal error"
-                tracker["last_action"] = "update-failed"
-            tracker["next_check_ts"] = time.time() + max(
-                5, int(tracker.get("interval_seconds", 60) or 60)
-            )
+        await self._update_trackers_concurrently(selected)
 
         if selected:
             with self._tracker_lock:

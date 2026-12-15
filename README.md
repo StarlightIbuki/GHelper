@@ -111,6 +111,8 @@ You can still override the embedded client ID by setting
 | `ghelper watch [TARGETS]...` | The dashboard: live PR/CI status as a TUI and/or web UI, with optional auto-rerun |
 | `ghelper ls` | List assigned PRs as Backport-Tracker-compatible markdown |
 | `ghelper logs [TARGETS]...` | Print failed-job logs (`--grep` to filter) |
+| `ghelper status [PR]...` | CI status in a few lines — for agents and scripts (see [below](#ghelper-status-and-ghelper-failures)) |
+| `ghelper failures [PR]...` | Why CI fails: the failed job's log cut to the lines that explain it |
 | `ghelper config show \| set \| clear` | Manage per-repo defaults at `~/.ghelper.json` |
 | `ghelper config edit-log-filter` | Edit the per-repo failed-CI log-extraction filter in `$EDITOR` |
 | `ghelper config export \| import` | Back up / restore a repo's full config (requirements + log filter) |
@@ -240,6 +242,68 @@ You can pipe summary text containing GitHub URLs instead of listing TARGETS.
 
 ---
 
+## `ghelper status` and `ghelper failures`
+
+Compact, non-interactive views of CI, built for AI agents that run shell commands
+(and for scripts). They print results only — no progress output — and cost no
+tokens until used, unlike an MCP server whose tool schemas sit in every
+conversation. The [MCP tools](#mcp-server) return the same text.
+
+A `PR` is `owner/repo#N`, a PR URL, or a bare number. A bare number takes its
+repo from `-R`, else from the tracked PRs, else from the current git checkout's
+`upstream`/`origin` remote.
+
+```
+$ ghelper status
+35 PRs: 1 failed, 8 pending, 22 unknown, 4 passed
+failed  Kong/kong-ee#26730 "wake RPC writer after queue push" ← PDK tests / PDK tests, Busted tests / Runner 5 (run 49481965552)
+pending Kong/kong-ee#26725 "drop old indexes in full sync update" [→next/3.10.x.x]
+...
+unknown (22): Kong/kong-ee #20877 #21377 #22204 ...
+passed (4): Kong/kong-ee #22461 #26676 #26599 #26600
+
+$ ghelper failures 26730 --out .tmp/pr-26730
+failed  Kong/kong-ee#26730 "wake RPC writer after queue push" ← PDK tests / PDK tests, Busted tests / Runner 5 (run 49481965552)
+job: Busted tests / Runner 5 (failure) · step: Run Tests
+also failed: PDK tests / PDK tests
+log: .tmp/pr-26730/Kong__kong-ee__job-152338406499.log (16218 lines)
+6186:         FAIL spec-ee/03-plugins/56-datakit/13-consumer-property_spec.lua:147: ...
+6187: spec-ee/03-plugins/56-datakit/13-consumer-property_spec.lua:158: Expected objects to be equal.
+...
+```
+
+**`status` options**
+
+| Flag | Description |
+|---|---|
+| `--failing` | Only failing PRs |
+| `--all` | One line per PR (default folds passed / unknown / merged into counts) |
+| `--live` | Ask GitHub now. Without it, tracked PRs come from the tracker data (no network) — flagged when older than 15 minutes. An untracked PR is always looked up live |
+| `-R OWNER/REPO` | Repo for bare numbers |
+| `--json` | Machine-readable |
+
+**`failures` options** (no PR = every tracked PR that is failing)
+
+| Flag | Default | Description |
+|---|---|---|
+| `--max-lines N` | `60` | Cap per PR; keeps the first failure and the summary. `0` = no cap |
+| `--job REGEX` | — | Only failed jobs whose name matches (default: the first failed job, per the [log filter](#per-repo-log-filter)'s job order) |
+| `--grep REGEX` | — | Override the log filter (supports trailing `+N`/`-N` context) |
+| `--run ID` | first failing run | Pick another workflow run |
+| `--out DIR` | `~/.ghelper-logs` | Where the full cleaned job log is saved. The default directory is pruned after 7 days; a directory you give is never touched |
+| `--live`, `-R`, `--json` | | As above |
+
+How the excerpt is chosen: the repo's `log_filter` if it has a grep; otherwise
+recognisable failure blocks (test-runner `FAIL`/`Failure →`, tracebacks, panics,
+compiler errors), otherwise the tail of the step that ended in
+`##[error]Process completed with exit code N`, otherwise the log's tail.
+Timestamps and ANSI codes are stripped, blank lines dropped, and repeated lines
+fold into `(xN)`. Lines are numbered against the saved full log, so
+`sed -n '6180,6240p' <log>` or `rg` on that file goes deeper with no second download.
+Job logs are saved once and reused: a finished job's id, and so its log, never changes.
+
+---
+
 ## `ghelper config`
 
 Persistent per-repo defaults at `~/.ghelper.json`.
@@ -326,20 +390,28 @@ ghelper watch --serve --no-tui --mcp -a               # http://127.0.0.1:53211/m
 claude mcp add --transport http ghelper http://127.0.0.1:53211/mcp
 ```
 
-Tools exposed:
+Three tools, with one-line descriptions — the schemas are the standing cost of
+an MCP server, so they are kept small (well under half the size of the previous
+five-tool set). Output is the same compact text as `ghelper status` / `ghelper failures`.
+Agents that run shell commands can use those instead and skip the MCP server
+entirely.
 
 | Tool | Purpose |
 |---|---|
-| `list_tracked_prs` | Every PR ghelper is watching, with CI status and which checks are failing |
-| `get_failing_job_log` | Grepped failure-log excerpt for one tracked PR's failing job |
-| `list_my_prs` | PRs assigned to the authenticated user (live GitHub query) |
-| `get_pr_ci_status` | Last-known cached CI status for one `owner/repo#N` |
-| `refresh_tracker` | Force a live re-check of one or all trackers against GitHub |
+| `pr_status(refs?, failing_only?, live?)` | CI status of PRs, passing ones folded into a line. No `refs` = every tracked PR. A PR not being tracked is fine: it is looked up live |
+| `pr_failures(refs?, max_lines?, job?, live?)` | The first failed job's log cut to the lines that explain it, numbered against a saved full log whose path is given. No `refs` = every tracked failing PR, in one call |
+| `my_prs(repo?, include_closed?, include_drafts?)` | PRs assigned to the authenticated user (GitHub search), folded like `pr_status` |
+
+`refs` entries are `owner/repo#N`, a PR URL, or a bare `N` when only one tracked
+repo has that number.
+
+> Earlier versions had `list_tracked_prs`, `get_pr_ci_status`,
+> `get_failing_job_log`, `list_my_prs` and `refresh_tracker`. `pr_status` replaces
+> the first two and (with `live`) the last; `pr_failures` replaces
+> `get_failing_job_log`, and also covers every failing PR in one call.
 
 A bundled `triage_ci_failures` prompt walks the assistant through the intended
-flow (list trackers → pull the log for anything failing → summarize root
-cause) so it doesn't have to guess the calling order from the tool
-descriptions alone.
+flow.
 
 The web UI's header shows an **MCP on/off** indicator next to the tracker
 summary. Click it any time — if MCP is enabled it shows the live URL and a
@@ -447,3 +519,4 @@ ghelper keeps its state in your home directory:
 | `~/.ghelper-trackers.json` | Trackers added via the web UI / RPC, reloaded across server restarts |
 | `~/.ghelper-sessions.json` | Recent `watch` invocations, resumable with `#last` / `#N` (last 20 kept) |
 | `~/.ghelper-cache.json` | Cached PR CI status for `ls` / `--assigned` (1-hour TTL; merged PRs cached indefinitely) |
+| `~/.ghelper-logs/` | Cleaned failed-job logs saved by `failures` / the MCP `pr_failures` tool (override with `GHELPER_LOG_DIR` or `--out`; pruned after 7 days) |

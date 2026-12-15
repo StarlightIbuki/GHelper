@@ -111,12 +111,25 @@ frontend via `GET /mcp/status` ([server.py:2258](src/ghelper/server.py#L2258)) a
 info modal (`mcpBackdrop`/`mcpModalBody`). Not otherwise integrated with the
 tracker polling/notification flow described above.
 
+The MCP tools and the `ghelper status` / `ghelper failures` commands are thin
+wrappers over one module, [`agent.py`](src/ghelper/agent.py), so both surfaces
+return identical text. It reads tracker data (no network) for tracked PRs, looks
+untracked ones up live, and reduces a failed-job log to the lines that explain it
+(`build_excerpt`: the repo `log_filter` if it greps, else failure-block / failing-step
+heuristics; capped, deduplicated, numbered against the full cleaned log it saves under
+`~/.ghelper-logs`). The command definitions are in [`agent_cli.py`](src/ghelper/agent_cli.py),
+registered at the bottom of `cli.py`.
+
 ## 7. File reference
 
 | File | Role |
 |---|---|
 | [`src/ghelper/server.py`](src/ghelper/server.py) | aiohttp app, `JSONRPCServer`, background tracker poller, RPC handlers |
+| [`src/ghelper/graphql.py`](src/ghelper/graphql.py) | Batched GraphQL fetch of PR metadata + workflow runs for all due trackers (one request per ~10 PRs); `_update_tracker` falls back to REST for anything it can't resolve |
 | [`src/ghelper/cli.py`](src/ghelper/cli.py) | `_pick_pr_status` and other CLI/shared PR-status logic |
+| [`src/ghelper/agent.py`](src/ghelper/agent.py) | Compact status / failure-excerpt views shared by the MCP server and `status`/`failures` |
+| [`src/ghelper/agent_cli.py`](src/ghelper/agent_cli.py) | `ghelper status` and `ghelper failures` |
+| [`src/ghelper/mcp_server.py`](src/ghelper/mcp_server.py) | FastMCP tools (`pr_status`, `pr_failures`, `my_prs`) |
 | [`src/ghelper/web/pages/index.html`](src/ghelper/web/pages/index.html) | Main dashboard UI + all client JS |
 | [`src/ghelper/web/pages/add-targets.html`](src/ghelper/web/pages/add-targets.html) | "Add PRs" modal content |
 | [`src/ghelper/web/pages/auth.html`](src/ghelper/web/pages/auth.html) | Auth modal content |

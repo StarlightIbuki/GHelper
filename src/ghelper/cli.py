@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 import webbrowser
 import zipfile
 from collections import deque
@@ -51,6 +52,26 @@ except Exception:
     _RichTable = None
     _RichText = None
     _RICH_AVAILABLE = False
+
+def _new_github(token: str) -> Github:
+    """Github client without PyGithub's default 0.25s sleep between requests.
+
+    That sleep is applied before every call, so a status poll of ~5 requests
+    spends over a second idle. Write throttling (seconds_between_writes) is
+    left at the default.
+    """
+    return Github(token, seconds_between_requests=0)
+
+
+def _get_repo_lazy(g: Github, full_name: str):
+    """Repository handle that costs no API call; attributes are fetched only if read."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            return g.get_repo(full_name, lazy=True)
+    except TypeError:  # PyGithub without the lazy argument
+        return g.get_repo(full_name)
+
 
 # Matches GitHub PR and Actions run URLs
 _URL_RE = re.compile(
@@ -939,16 +960,20 @@ def _format_markdown_summary(
     return "\n".join(lines)
 
 
-def _pick_pr_status(repo, pr, ignore_jobs: Optional[set[str]] = None) -> str:
+def _pick_pr_status(
+    repo, pr, ignore_jobs: Optional[set[str]] = None, runs: Optional[list] = None
+) -> str:
+    """Normalized CI status. Pass already-fetched *runs* to skip the API call."""
     if getattr(pr, "merged", False) or getattr(pr, "merged_at", None):
         return "Merged"
     if getattr(pr, "state", "").lower() == "closed":
         return "Closed"
 
-    try:
-        runs = list(repo.get_workflow_runs(head_sha=pr.head.sha))
-    except GithubException:
-        return "CI unavailable"
+    if runs is None:
+        try:
+            runs = list(repo.get_workflow_runs(head_sha=pr.head.sha))
+        except GithubException:
+            return "CI unavailable"
 
     if not runs:
         return "CI unavailable"
@@ -1981,7 +2006,7 @@ def auth_cmd(use_device: bool, classic: bool, org: Optional[str], no_browser: bo
             int(device_data.get("interval") or 5),
             int(device_data.get("expires_in") or 900),
         )
-        login = Github(token).get_user().login
+        login = _new_github(token).get_user().login
     else:
         # --- classic terminal-prompt flow ---------------------------------
         if not no_browser:
@@ -2004,7 +2029,7 @@ def auth_cmd(use_device: bool, classic: bool, org: Optional[str], no_browser: bo
 
         click.echo("Validating with GitHub...")
         try:
-            login = Github(token).get_user().login
+            login = _new_github(token).get_user().login
         except GithubException as exc:
             raise click.ClickException(
                 f"Token rejected by GitHub ({_exc_message(exc)}). "
@@ -2228,7 +2253,7 @@ def assigned_prs_cmd(
     filter_pattern: Optional[str],
 ) -> None:
     """Export assigned PRs in the same markdown format used by backport-tracker."""
-    g = Github(token)
+    g = _new_github(token)
     click.echo("Fetching assigned PRs...", err=True)
     try:
         title, entries, metadata = _collect_assigned_pr_entries(
@@ -2416,7 +2441,7 @@ def run_cmd(
       ghelper watch #last             (resume most recent session)
       ghelper watch --serve --no-tui  (headless server + web UI)
     """
-    g: Optional[Github] = Github(token) if token else None
+    g: Optional[Github] = _new_github(token) if token else None
     user_cfg = _load_user_config()
     pr_status_cache = _load_pr_status_cache()
     pr_cache_changed = False
@@ -2811,7 +2836,7 @@ def run_cmd(
             modal["error"] = "Token is required"
             return
         try:
-            gh = Github(raw_token)
+            gh = _new_github(raw_token)
             login = gh.get_user().login
         except GithubException as exc:
             modal["error"] = f"Token rejected: {_exc_message(exc)}"
@@ -2880,7 +2905,7 @@ def run_cmd(
                 return
 
             try:
-                gh = Github(raw_token)
+                gh = _new_github(raw_token)
                 login = gh.get_user().login
             except Exception as exc:
                 modal["phase"] = "error"
@@ -4318,7 +4343,7 @@ def failed_logs_cmd(
     Uses the per-repo ``log_filter`` config (``ghelper config edit-log-filter``) to
     pick which failed job to show and how to grep it.  ``--grep`` overrides it.
     """
-    g = Github(token)
+    g = _new_github(token)
 
     # Build the CLI grep override, if any (supports "REGEX +N -N").
     cli_spec: Optional[_GrepSpec] = None
@@ -4457,3 +4482,9 @@ def failed_logs_cmd(
 
 
 # Headless HTTP server is exposed via `ghelper watch --serve --no-tui`.
+
+# Agent-facing commands (`status`, `failures`) live in agent_cli.py; imported last
+# because that module imports helpers from this one.
+from ghelper import agent_cli as _agent_cli  # noqa: E402
+
+_agent_cli.register(main)

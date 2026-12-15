@@ -1,58 +1,33 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
 pytest.importorskip("mcp", reason="mcp is an optional extra (pip install -e '.[mcp]')")
 
-from ghelper.mcp_server import _fmt_tracker_line, create_mcp_server
+from ghelper.mcp_server import create_mcp_server
 
 
-def _tracker(**overrides):
-    base = {
-        "id": 1,
-        "repo": "org/repo",
-        "pr_number": 42,
-        "pr_title": "fix things",
-        "last_detail": "CI passed",
-        "active": True,
-        "jobs": [],
-    }
-    base.update(overrides)
+def _tracker(n, detail, **kw):
+    base = {"id": n, "repo": "org/repo", "pr_number": n, "pr_title": f"fix {n}",
+            "last_detail": detail, "active": True, "jobs": []}
+    base.update(kw)
     return base
 
 
-def test_passing_tracker_has_no_failing_checks_line():
-    # A job that failed on an earlier attempt but now shows a "success"
-    # conclusion (post-rerun) must not be reported as still failing — the
-    # tracker's `failed_jobs` list is stale data from before the retry.
-    t = _tracker(jobs=[{"name": "ci", "conclusion": "success", "failed_jobs": ["unit-tests"]}])
-    line = _fmt_tracker_line(t)
-    assert "**CI passed**" in line
-    assert "failing checks" not in line
-
-
-def test_failing_tracker_lists_failing_checks_with_hint():
-    t = _tracker(
-        last_detail="CI failed",
-        jobs=[{"name": "ci", "conclusion": "failure", "failed_jobs": ["unit-tests"]}],
-    )
-    line = _fmt_tracker_line(t)
-    assert "**CI failed**" in line
-    assert "failing checks: unit-tests" in line
-    assert 'get_failing_job_log(pr_number=42, repo="org/repo")' in line
-
-
-def test_backport_and_paused_annotations():
-    t = _tracker(backport_target="release/3.10.x", active=False)
-    line = _fmt_tracker_line(t)
-    assert "(backport → release/3.10.x)" in line
-    assert "[paused]" in line
-
-
 class _FakeServer:
-    """Duck-typed stand-in for JSONRPCServer, only implementing what list_my_prs needs."""
+    """Duck-typed stand-in for JSONRPCServer: only what the tools read."""
+
+    token = None
+    _gh = None
+
+    def __init__(self, trackers=()):
+        self._trackers = list(trackers)
+
+    async def _tracker_list(self):
+        return {"trackers": self._trackers, "repo_configs": {}}
 
     async def _get_assigned_prs(self, repo=None, include_closed=False, include_drafts=False):
         return {
@@ -60,24 +35,64 @@ class _FakeServer:
             "entries": [
                 {"branch": "fix-1", "url": "https://github.com/org/repo/pull/42", "detail": "CI failed"},
                 {"branch": "fix-2", "url": "https://github.com/org/repo/pull/99", "detail": "CI passed"},
+                {"branch": "fix-3", "url": "https://github.com/org/repo/pull/100", "detail": "CI passed"},
             ],
         }
 
-    async def _tracker_list(self):
-        return {
-            "trackers": [
-                # Case differs from the assigned-PR entry's URL, and repo/pr_number
-                # are unprimed (blank) — matching must go through `target`, not
-                # the possibly-stale repo/pr_number fields.
-                {"id": 7, "target": "https://github.com/Org/Repo/pull/42", "repo": "", "pr_number": 0},
-            ]
-        }
+
+def _call(mcp, name, args=None):
+    blocks, _ = asyncio.run(mcp.call_tool(name, args or {}))
+    return blocks[0].text
 
 
-def test_list_my_prs_annotates_tracked_entries():
+def test_tool_surface_is_three_small_tools():
     mcp = create_mcp_server(_FakeServer())
-    blocks, _ = asyncio.run(mcp.call_tool("list_my_prs", {}))
-    text = blocks[0].text
-    assert "[tracked] [CI failed] fix-1" in text
-    assert "fix-2 — https://github.com/org/repo/pull/99" in text
-    assert "[tracked]" not in text.splitlines()[2]  # fix-2's line, untracked
+    tools = asyncio.run(mcp.list_tools())
+    assert sorted(t.name for t in tools) == ["my_prs", "pr_failures", "pr_status"]
+    # The schemas ride in every conversation; keep them small.
+    size = sum(len(json.dumps({"d": t.description, "s": t.inputSchema})) for t in tools)
+    assert size < 2600, size
+
+
+def test_pr_status_folds_passing_prs_and_lists_failing_ones():
+    failing_run = {"id": 9, "name": "Build", "conclusion": "failure", "status": "completed", "failed_jobs": ["unit"]}
+    mcp = create_mcp_server(_FakeServer([
+        _tracker(1, "CI failed", jobs=[failing_run]),
+        _tracker(2, "CI passed"),
+        _tracker(3, "CI passed"),
+    ]))
+    text = _call(mcp, "pr_status")
+    assert text.splitlines()[0] == "3 PRs: 1 failed, 2 passed"
+    assert "← unit (run 9)" in text
+    assert "passed (2): org/repo #2 #3" in text
+    assert "fix 2" not in text
+
+    assert "passed" not in _call(mcp, "pr_status", {"failing_only": True}).split("\n", 1)[1]
+
+
+def test_pr_status_for_one_tracked_pr_by_bare_number_needs_no_repo():
+    mcp = create_mcp_server(_FakeServer([_tracker(7, "CI passed")]))
+    assert _call(mcp, "pr_status", {"refs": ["7"]}).startswith("passed  org/repo#7")
+
+
+def test_pr_status_with_nothing_tracked_says_how_to_add():
+    assert "No PRs tracked" in _call(create_mcp_server(_FakeServer()), "pr_status")
+
+
+def test_pr_failures_for_a_passing_pr_is_just_its_status_line():
+    mcp = create_mcp_server(_FakeServer([_tracker(7, "CI passed")]))
+    assert _call(mcp, "pr_failures", {"refs": ["7"]}).startswith("passed")
+
+
+def test_pr_failures_without_a_token_says_so():
+    failing_run = {"id": 9, "name": "Build", "conclusion": "failure", "status": "completed", "failed_jobs": ["unit"]}
+    mcp = create_mcp_server(_FakeServer([_tracker(1, "CI failed", jobs=[failing_run])]))
+    assert "needs a GitHub token" in _call(mcp, "pr_failures")
+
+
+def test_my_prs_uses_refs_and_folds_passing():
+    text = _call(create_mcp_server(_FakeServer()), "my_prs")
+    assert text.splitlines()[0] == "3 PRs: 1 failed, 2 passed"
+    assert 'failed  org/repo#42 "fix-1"' in text
+    assert "passed (2): org/repo #99 #100" in text
+    assert "https://" not in text
