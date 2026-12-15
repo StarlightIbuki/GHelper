@@ -398,7 +398,7 @@ entirely.
 
 | Tool | Purpose |
 |---|---|
-| `pr_status(refs?, failing_only?, live?)` | CI status of PRs, passing ones folded into a line. No `refs` = every tracked PR. A PR not being tracked is fine: it is looked up live |
+| `pr_status(refs?, failing_only?, live?)` | CI status and merge conflicts of PRs, passing ones folded into a line (a PR with conflicts is never folded). No `refs` = every tracked PR. A PR not being tracked is fine: it is looked up live |
 | `pr_failures(refs?, max_lines?, job?, live?)` | The first failed job's log cut to the lines that explain it, numbered against a saved full log whose path is given. No `refs` = every tracked failing PR, in one call |
 | `my_prs(repo?, include_closed?, include_drafts?)` | PRs assigned to the authenticated user (GitHub search), folded like `pr_status` |
 

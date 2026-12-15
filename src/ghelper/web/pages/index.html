@@ -310,6 +310,12 @@
         .settings-danger-hint { font-size: 11px; color: var(--muted); }
 
         /* ── Branch chip ─────────────────────────────────────────── */
+        .conflict-chip {
+            display: inline-flex; align-items: center; gap: 4px;
+            padding: 1px 7px; border-radius: 10px;
+            background: #fff0e0; color: #953800;
+            font-size: 11px; font-weight: 600; white-space: nowrap;
+        }
         .branch-chip {
             display: inline-flex; align-items: center; gap: 4px;
             background: #fbefff; color: #8250df; border: 1px solid #d8b4fe;
@@ -632,6 +638,7 @@
         // classifyTrackerState() output.
         const STATUS_FILTERS = [
             { key: 'failed',   cls: 'status-failed',       label: 'CI failed' },
+            { key: 'conflict', cls: 'status-needs-action', label: 'Merge conflicts' },
             { key: 'review',   cls: 'status-needs-review', label: 'Needs review' },
             { key: 'labels',   cls: 'status-needs-action', label: 'Needs labels' },
             { key: 'closed',   cls: 'status-closed',       label: 'Closed' },
@@ -643,7 +650,7 @@
         ];
         // "Needs action" is a shortcut chip that toggles this group of
         // states together — anything that wants the PR owner to do something.
-        const ACTION_GROUP = ['failed', 'review', 'labels'];
+        const ACTION_GROUP = ['failed', 'conflict', 'review', 'labels'];
 
         function renderFilterBar() {
             if (!trackerFilterEl) return;
@@ -1743,6 +1750,7 @@
                 const cfg = getRepoConfig(t.repo);
                 const isBp = Boolean(t.is_backport);
                 const reqRev = Number(isBp ? cfg.backport_required_reviews : cfg.required_reviews) || 0;
+                if (t.has_conflicts) return 'conflict';
                 const reqLbl = (isBp ? cfg.backport_required_labels : cfg.required_labels) || [];
                 if (reqRev > 0 && (Number(t.approvals) || 0) < reqRev) return 'review';
                 if (reqLbl.length > 0) {
@@ -1774,6 +1782,7 @@
                 const isBp = Boolean(t.is_backport);
                 const reqRev = Number(isBp ? cfg.backport_required_reviews : cfg.required_reviews) || 0;
                 const reqLbl = (isBp ? cfg.backport_required_labels : cfg.required_labels) || [];
+                if (t.has_conflicts) return { cls: 'needs-action', label: 'Merge conflicts' };
                 const approvals = Number(t.approvals) || 0;
                 if (reqRev > 0 && approvals < reqRev) {
                     const needed = reqRev - approvals;
@@ -1799,6 +1808,7 @@
             if (summary.merged) chunks.push(`merged ${summary.merged}`);
             if (summary.ready) chunks.push(`ready ${summary.ready}`);
             if (summary.pending) chunks.push(`ci pending ${summary.pending}`);
+            if (summary.conflict) chunks.push(`merge conflicts ${summary.conflict}`);
             if (summary.review) chunks.push(`review needed ${summary.review}`);
             if (summary.failed) chunks.push(`ci failed ${summary.failed}`);
             if (summary.labels) chunks.push(`labels needed ${summary.labels}`);
@@ -1819,6 +1829,7 @@
             };
             add('status-retrying',     'retrying',      counts.retrying);
             add('status-failed',       'CI failed',     counts.failed);
+            add('status-needs-action', 'merge conflicts', counts.conflict);
             add('status-needs-review', 'needs reviews', counts.review);
             add('status-needs-action', 'needs labels',  counts.labels);
             add('status-closed',       'closed',        counts.closed);
@@ -2183,6 +2194,9 @@
                     <svg viewBox="0 0 16 16" width="11" height="11" style="fill:currentColor;flex-shrink:0" aria-hidden="true"><path d="M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.492 2.492 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z"/></svg>
                     ${escapeHtml(t.backport_target || 'backport')}
                 </span>` : '';
+            const conflictChip = t.has_conflicts && !['conflict', 'merged', 'closed'].includes(classifyTrackerState(t))
+                ? `<span class="conflict-chip" title="This PR has merge conflicts with its base branch">⚠ Merge conflicts</span>`
+                : '';
 
             return `
                 <div class="pr-card${isSelected ? ' pr-card-selected' : ''}" id="pr-card-${t.id}"${isDraggable ? ` data-tracker-ids="${t.id}"` : ''}>
@@ -2199,6 +2213,7 @@
                             <div class="pr-card-meta">
                                 <span class="mono">#${t.pr_number || '?'}</span>
                                 ${backportChip}
+                                ${conflictChip}
                                 <span class="meta-sep">·</span>
                                 <span class="retry-indicator${isRetrying ? ' retry-active' : retriesExhausted ? ' retry-exhausted' : ''}" title="${t.attempts_used}/${t.attempts_total} retries used${isRetrying ? ' — rerun in progress' : ''} — click ✎ to edit">
                                     <span class="retry-indicator-count">${t.attempts_used}/${t.attempts_total} retries</span>
@@ -2834,6 +2849,8 @@
             } else if (/pending|running|fetching/.test(detail)) {
                 blockers.push('CI pending');
             }
+
+            if (t.has_conflicts) blockers.push('merge conflicts');
 
             // Review and label requirements — pick backport vs regular config
             const cfg = getRepoConfig(t.repo);

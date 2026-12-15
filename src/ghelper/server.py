@@ -46,6 +46,7 @@ from ghelper.cli import (
     _get_repo_lazy,
     _new_github,
     _pick_pr_status,
+    _pr_has_conflicts,
     _resolve_session_ref,
     _select_failed_jobs,
     _set_repo_log_filter,
@@ -543,6 +544,7 @@ class JSONRPCServer:
                 "jobs": [],
                 "approvals": 0,
                 "labels": [],
+                "has_conflicts": False,
             }
             self._prime_tracker_from_cache(tracker)
             self._trackers.append(tracker)
@@ -739,6 +741,7 @@ class JSONRPCServer:
                     "backport_source_pr": int(raw.get("backport_source_pr", 0) or 0),
                     "jobs": jobs,
                     "approvals": int(raw.get("approvals", 0) or 0),
+                    "has_conflicts": bool(raw.get("has_conflicts", False)),
                     "labels": [
                         str(x)
                         for x in (raw.get("labels", []) if isinstance(raw.get("labels", []), list) else [])
@@ -1084,6 +1087,11 @@ class JSONRPCServer:
                 ]
             except Exception:
                 tracker["labels"] = tracker.get("labels") or []
+            # GitHub computes mergeability lazily; None means "not yet", so keep
+            # the previous verdict rather than flapping.
+            conflicts = _pr_has_conflicts(pr)
+            if conflicts is not None:
+                tracker["has_conflicts"] = conflicts
             repo_cfg = self._repo_configs.get(_repo_config_key(repo_name), {})
             req_reviews_key = "backport_required_reviews" if is_backport else "required_reviews"
             req_reviews = int(repo_cfg.get(req_reviews_key, 0) or 0)
@@ -1629,6 +1637,7 @@ class JSONRPCServer:
                 "jobs": [],
                 "approvals": 0,
                 "labels": [],
+                "has_conflicts": False,
             }
             self._prime_tracker_from_cache(tracker)
             self._trackers.append(tracker)

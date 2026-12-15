@@ -67,7 +67,7 @@ def create_mcp_server(
     async def pr_status(
         refs: Optional[list[str]] = None, failing_only: bool = False, live: bool = False
     ) -> str:
-        """CI status of PRs, folded to a few lines. No refs = every tracked PR. live=true asks GitHub now (untracked PRs are always live)."""
+        """CI status and merge conflicts of PRs, folded to a few lines. No refs = every tracked PR. live=true asks GitHub now (untracked PRs are always live)."""
         trackers, configs = await _state()
         got = await asyncio.to_thread(
             agent.collect_statuses,

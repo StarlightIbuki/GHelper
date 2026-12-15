@@ -58,6 +58,12 @@ normalized status string via `_pick_pr_status` ([cli.py:942](src/ghelper/cli.py#
 
 That string is stored as `tracker["last_detail"]` and persisted via `_save_trackers()`.
 
+Merge conflicts are tracked beside it, not inside it: `_update_tracker` sets
+`tracker["has_conflicts"]` from `_pr_has_conflicts` ([cli.py](src/ghelper/cli.py)), fed by GraphQL
+`mergeable` or REST `pr.mergeable`. GitHub computes that lazily, so an unknown value keeps the
+previous verdict. The web UI (`conflict` state + card chip), the TUI, `ghelper status` and the MCP
+`pr_status` all read this one field.
+
 **Where this gets re-normalized for display / diffing (client side):**
 
 - `classifyTrackerState(t)` ([index.html:1700](src/ghelper/web/pages/index.html#L1700)) turns `t.last_detail` into a short state key

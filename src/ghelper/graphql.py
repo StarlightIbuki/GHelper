@@ -26,7 +26,7 @@ CHUNK_SIZE = 10
 MAX_PARALLEL_REQUESTS = 4
 
 _PR_FIELDS = """
-  number title body state merged mergedAt headRefName baseRefName headRefOid
+  number title body state merged mergedAt mergeable headRefName baseRefName headRefOid
   labels(first: 50) { nodes { name } }
   reviews(last: 100) { nodes { state author { login } } }
   commits(last: 1) { nodes { commit {
@@ -113,6 +113,8 @@ def _build_snapshot(repo_data: dict[str, Any], repo_handle: Any) -> Optional[Sim
         state=str(pr.get("state") or "").lower(),
         merged=bool(pr.get("merged")),
         merged_at=pr.get("mergedAt"),
+        # PyGithub shape: True / False / None (GitHub has not computed it yet).
+        mergeable={"MERGEABLE": True, "CONFLICTING": False}.get(str(pr.get("mergeable") or "").upper()),
         head=SimpleNamespace(ref=pr.get("headRefName") or "", sha=pr.get("headRefOid") or ""),
         base=SimpleNamespace(
             ref=pr.get("baseRefName") or "",

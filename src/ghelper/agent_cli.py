@@ -55,11 +55,12 @@ def status_cmd(
     expand_all: bool,
     as_json: bool,
 ) -> None:
-    """CI status of PRs in a few lines.
+    """CI status and merge conflicts of PRs in a few lines.
 
     PR is owner/repo#N, a PR URL, or a bare number (see -R). With no PR, every
     tracked PR: failing and pending ones one per line, the rest folded into
-    counts. Reads local tracker data unless --live; no progress output.
+    counts. A PR that conflicts with its base is always listed on its own line,
+    marked [merge conflicts]. Reads local tracker data unless --live; no progress output.
     """
     from ghelper import agent
 

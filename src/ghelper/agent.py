@@ -39,6 +39,7 @@ from ghelper.cli import (
     _parse_grep_spec,
     _parse_log_filter,
     _pick_pr_status,
+    _pr_has_conflicts,
     _select_failed_jobs,
 )
 
@@ -90,6 +91,7 @@ class PRStatus:
     failing: list[RunInfo] = field(default_factory=list)
     backport_target: str = ""
     paused: bool = False
+    conflicts: bool = False  # open PR that cannot merge into its base
     age_s: Optional[float] = None  # seconds since the data was fetched; None = just now
     source: str = ""  # tracker | live | cache
     error: str = ""
@@ -241,6 +243,7 @@ def status_from_tracker(
         detail=detail,
         backport_target=str(t.get("backport_target") or ""),
         paused=not t.get("active", True),
+        conflicts=bool(t.get("has_conflicts", False)),
         source="tracker",
         error=str(t.get("last_error") or ""),
     )
@@ -295,6 +298,7 @@ def fetch_live(
             status.backport_target = base
         runs = _latest_per_workflow(list(r.get_workflow_runs(head_sha=pr.head.sha)))
         status.detail = _pick_pr_status(r, pr, ignore, runs=runs)
+        status.conflicts = bool(_pr_has_conflicts(pr))
         if status.word == "failed":
             ignored = {s.lower() for s in (ignore or set())}
             failing = [
@@ -695,6 +699,8 @@ def status_line(s: PRStatus) -> str:
         line += f" [→{s.backport_target}]"
     if s.paused:
         line += " [paused]"
+    if s.conflicts:
+        line += " [merge conflicts]"
     if s.word == "failed" and s.failing:
         names = [n for r in s.failing for n in (r.jobs or [r.name])]
         line += f" ← {_job_summary(names)} (run {s.failing[0].id})"
@@ -717,6 +723,9 @@ def format_status(statuses: list[PRStatus], *, failing_only: bool = False, expan
         return "no PRs"
     counts = {w: sum(1 for s in statuses if s.word == w) for w in _ORDER}
     summary = ", ".join(f"{counts[w]} {w}" for w in _ORDER if counts[w])
+    conflicting = sum(1 for s in statuses if s.conflicts)
+    if conflicting:
+        summary += f"; {conflicting} with merge conflicts"
     lines = [f"{len(statuses)} PRs: {summary}"] if len(statuses) > 1 else []
     for word in _ORDER:
         group = [s for s in statuses if s.word == word]
@@ -724,6 +733,11 @@ def format_status(statuses: list[PRStatus], *, failing_only: bool = False, expan
             continue
         if word in _EXPANDED or expand_all or len(group) == 1:
             lines.extend(status_line(s) for s in group)
+            continue
+        # A conflict is something to act on, so it never folds into the one-liner.
+        lines.extend(status_line(s) for s in group if s.conflicts)
+        group = [s for s in group if not s.conflicts]
+        if not group:
             continue
         by_repo: dict[str, list[str]] = {}
         for s in group:

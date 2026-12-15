@@ -818,6 +818,19 @@ def _count_approved_reviews(pr: Any) -> int:
     return sum(1 for state in latest_state_by_user.values() if state == "APPROVED")
 
 
+def _pr_has_conflicts(pr: Any) -> Optional[bool]:
+    """True/False once GitHub has computed mergeability, None while it is still unknown.
+
+    Merged and closed PRs never conflict, whatever GitHub last computed.
+    """
+    if getattr(pr, "merged", False) or getattr(pr, "merged_at", None):
+        return False
+    if str(getattr(pr, "state", "") or "").lower() == "closed":
+        return False
+    mergeable = getattr(pr, "mergeable", None)
+    return None if mergeable is None else not mergeable
+
+
 def _pr_requirements_status(pr: Any, cfg: dict[str, Any]) -> tuple[bool, str]:
     required_labels = cfg.get("required_labels", [])
     required_reviews = int(cfg.get("required_reviews", 0) or 0)
@@ -2583,6 +2596,7 @@ def run_cmd(
                 "is_backport": False,
                 "backport_target": "",
                 "backport_source_pr": 0,
+                "has_conflicts": False,
             },
         )
 
@@ -2975,6 +2989,9 @@ def run_cmd(
             ok += sum(1 for rid in run_ids if state[rid]["result"] == "success")
         return total, done, ok
 
+    def _has_conflicts(t_url: str) -> bool:
+        return any(target_state.get(m, {}).get("has_conflicts") for m in _group_members_for(t_url))
+
     def _target_label(t_url: str) -> str:
         total, done, ok = _target_totals(t_url)
         failed = done - ok
@@ -2984,6 +3001,8 @@ def run_cmd(
             stage = "SUCCESS"
         else:
             stage = f"FAILED({failed})"
+        if _has_conflicts(t_url):
+            stage += " \u26a0 CONFLICTS"
         return f"{stage}\n{ok}/{total} ok"
 
     def _group_branch_summary(members: list[str]) -> str:
@@ -3129,8 +3148,14 @@ def run_cmd(
                 if rid in state:
                     all_run_ids.append(rid)
 
+        conflict_lines = (
+            ["  \u26a0 merge conflicts with the base branch — resolve them before this can merge"]
+            if any(target_state.get(m, {}).get("has_conflicts") for m in members)
+            else []
+        )
+
         if not all_run_ids:
-            return [header, "  (no workflow runs yet — waiting for the next poll)"]
+            return [header, *conflict_lines, "  (no workflow runs yet — waiting for the next poll)"]
 
         # Bucket runs by outcome category.
         buckets: dict[str, list[int]] = {
@@ -3169,7 +3194,7 @@ def run_cmd(
             conc = s.get("last_conclusion") or s.get("last_status") or "-"
             return f"  {marker} {wf}  ({s['repo_name']}#{rid} · {conc})"
 
-        out: list[str] = [header]
+        out: list[str] = [header, *conflict_lines]
 
         show_log_excerpt = bool(ui_state.get("show_log_excerpt", False))
 
@@ -3828,6 +3853,8 @@ def run_cmd(
                 m_failed = m_done - m_ok
                 stage = "RUNNING" if m_done < m_total else ("SUCCESS" if m_failed == 0 else f"FAILED({m_failed})")
                 state_text = f"{stage} {m_ok}/{m_total}"
+                if m_state.get("has_conflicts"):
+                    state_text += " \u26a0 CONFLICTS"
 
             target_table.add_row(
                 cell,
@@ -4080,6 +4107,7 @@ def run_cmd(
                         "is_backport": False,
                         "backport_target": "",
                         "backport_source_pr": 0,
+                        "has_conflicts": False,
                         "tracker_id": 0,
                     }
                     _event(f"tracking {url}")
@@ -4103,6 +4131,7 @@ def run_cmd(
                     src = int(tracker.get("backport_source_pr", 0) or 0)
                     if src:
                         target_state[url]["backport_source_pr"] = src
+                    target_state[url]["has_conflicts"] = bool(tracker.get("has_conflicts", False))
 
                 for job in jobs:
                     rid = int(job.get("id", 0) or 0)
