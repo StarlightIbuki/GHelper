@@ -643,6 +643,7 @@
             { key: 'labels',   cls: 'status-needs-action', label: 'Needs labels' },
             { key: 'closed',   cls: 'status-closed',       label: 'Closed' },
             { key: 'pending',  cls: 'status-running',      label: 'Pending' },
+            { key: 'unavailable', cls: 'status-needs-action', label: 'No CI runs' },
             { key: 'ready',    cls: 'status-passing',      label: 'Passing' },
             { key: 'merged',   cls: 'status-merged',       label: 'Merged' },
             { key: 'retrying', cls: 'status-retrying',     label: 'Retrying' },
@@ -650,14 +651,13 @@
         ];
         // "Needs action" is a shortcut chip that toggles this group of
         // states together — anything that wants the PR owner to do something.
-        const ACTION_GROUP = ['failed', 'conflict', 'review', 'labels'];
+        const ACTION_GROUP = ['failed', 'conflict', 'unavailable', 'review', 'labels'];
 
         function renderFilterBar() {
             if (!trackerFilterEl) return;
             const counts = {};
             (trackerRows || []).forEach(t => {
-                const s = classifyTrackerState(t);
-                counts[s] = (counts[s] || 0) + 1;
+                trackerStateKeys(t).forEach(s => { counts[s] = (counts[s] || 0) + 1; });
             });
             // Show a chip for any state that currently has PRs, plus any state
             // that is actively filtered (so it can be toggled off even at 0).
@@ -669,7 +669,7 @@
                         + `${escapeHtml(f.label)} <span class="tf-count">${counts[f.key] || 0}</span></button>`;
                 });
             // "Needs action" shortcut — selects/clears the whole action group.
-            const actionCount = ACTION_GROUP.reduce((n, k) => n + (counts[k] || 0), 0);
+            const actionCount = (trackerRows || []).filter(t => trackerStateKeys(t).some(k => ACTION_GROUP.includes(k))).length;
             const actionActive = ACTION_GROUP.every(k => statusFilter.has(k));
             const shortcut = (actionCount > 0 || actionActive)
                 ? `<button type="button" class="tf-chip status-needs-action${actionActive ? ' active' : ''}" data-group="action">`
@@ -1745,6 +1745,7 @@
             if (/failed|error/.test(detail)) return 'failed';
             if (/pending|running|fetching/.test(detail)) return 'pending';
             if (/closed/.test(detail)) return 'closed';
+            if (/unavailable/.test(detail)) return t.has_conflicts ? 'conflict' : 'unavailable';
             if (/passed|success/.test(detail)) {
                 // Also check client-side review / label requirements
                 const cfg = getRepoConfig(t.repo);
@@ -1762,6 +1763,13 @@
             return 'pending';
         }
 
+        // A PR can be in several filterable states at once: "conflict" is an attribute that
+        // holds whatever CI is doing, so it is listed alongside the CI state.
+        function trackerStateKeys(t) {
+            const s = classifyTrackerState(t);
+            return t.has_conflicts && !['conflict', 'merged', 'closed'].includes(s) ? [s, 'conflict'] : [s];
+        }
+
         function statusInfo(t) {
             if (_isRetrying(t)) {
                 const used = t.attempts_used || 0;
@@ -1775,6 +1783,9 @@
             if (/label required/.test(detail))   return { cls: 'needs-action', label: 'Label required' };
             if (/failed|error/.test(detail))     return { cls: 'failed', label: 'CI failed' };
             if (/closed/.test(detail))           return { cls: 'closed', label: 'Closed' };
+            if (/unavailable/.test(detail))      return t.has_conflicts
+                ? { cls: 'needs-action', label: 'No CI · merge conflicts' }
+                : { cls: 'needs-action', label: 'No CI runs' };
             if (/in.progress|running|fetching/.test(detail)) return { cls: 'running', label: 'Running' };
             if (/pending/.test(detail))          return { cls: 'pending', label: 'Pending' };
             if (/passed|success|all pass/.test(detail)) {
@@ -1801,8 +1812,7 @@
         function summarizeBackportGroup(items) {
             const summary = {};
             items.forEach((t) => {
-                const state = classifyTrackerState(t);
-                summary[state] = (summary[state] || 0) + 1;
+                trackerStateKeys(t).forEach(state => { summary[state] = (summary[state] || 0) + 1; });
             });
             const chunks = [];
             if (summary.merged) chunks.push(`merged ${summary.merged}`);
@@ -1813,6 +1823,7 @@
             if (summary.failed) chunks.push(`ci failed ${summary.failed}`);
             if (summary.labels) chunks.push(`labels needed ${summary.labels}`);
             if (summary.closed) chunks.push(`closed ${summary.closed}`);
+            if (summary.unavailable) chunks.push(`no ci runs ${summary.unavailable}`);
             if (summary.unknown) chunks.push(`unknown ${summary.unknown}`);
             return chunks.join(' • ') || 'unknown';
         }
@@ -1820,8 +1831,7 @@
         function groupStatusPills(items) {
             const counts = {};
             items.forEach(t => {
-                const s = classifyTrackerState(t);
-                counts[s] = (counts[s] || 0) + 1;
+                trackerStateKeys(t).forEach(s => { counts[s] = (counts[s] || 0) + 1; });
             });
             const pills = [];
             const add = (cls, label, n) => {
@@ -1836,6 +1846,7 @@
             add('status-running',      'CI pending',    counts.pending);
             add('status-passing',      'passing',       counts.ready);
             add('status-merged',       'merged',        counts.merged);
+            add('status-needs-action', 'no CI runs',    counts.unavailable);
             add('status-unknown',      'unknown',       counts.unknown);
             return pills.length ? `<div class="group-status-pills">${pills.join('')}</div>` : '';
         }
@@ -2288,7 +2299,7 @@
 
         function filteredTrackerRows() {
             return statusFilter.size > 0
-                ? trackerRows.filter(t => statusFilter.has(classifyTrackerState(t)))
+                ? trackerRows.filter(t => trackerStateKeys(t).some(k => statusFilter.has(k)))
                 : trackerRows;
         }
 
@@ -2850,6 +2861,7 @@
                 blockers.push('CI pending');
             }
 
+            if (/unavailable/.test(detail)) blockers.push('no CI runs');
             if (t.has_conflicts) blockers.push('merge conflicts');
 
             // Review and label requirements — pick backport vs regular config

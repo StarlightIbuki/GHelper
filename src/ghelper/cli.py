@@ -3155,7 +3155,9 @@ def run_cmd(
         )
 
         if not all_run_ids:
-            return [header, *conflict_lines, "  (no workflow runs yet — waiting for the next poll)"]
+            if conflict_lines:
+                return [header, *conflict_lines, "  (no workflow runs — GitHub does not start CI on a PR with merge conflicts)"]
+            return [header, "  (no workflow runs yet — waiting for the next poll)"]
 
         # Bucket runs by outcome category.
         buckets: dict[str, list[int]] = {
