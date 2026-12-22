@@ -34,6 +34,11 @@ FUNCTIONS = [
     "bpMissingCount",
     "bpTargetKey",
     "bpEntries",
+    "trackerStateKeys",
+    "bpStateCounts",
+    "groupStateEntries",
+    "groupRollup",
+    "bpRowHtml",
     "bpGroupVisible",
     "renderBpTarget",
     "checkBackportMissing",
@@ -431,3 +436,45 @@ def test_target_rows_offer_the_right_actions_and_escape_their_content():
     assert "<button" not in x["dismissed"]
     assert "Track" in x["created"] and "#7" in x["created"]
     assert "<button" not in x["merged"]
+
+
+def test_group_states_are_one_vocabulary_for_tracked_prs_and_bare_targets():
+    r = _run_group("""
+        var ci = pr('CI pending');
+        var merged = pr('Merged');
+        trackerRows = [ci, merged];
+        var entries = bpEntries(grp('g1', {
+            'a-tracked-ci': tgt('created', { tracker_id: ci.id }),
+            'b-tracked-merged': tgt('created', { tracker_id: merged.id }),
+            'c-missing': tgt('missing'), 'd-missing': tgt('missing'),
+            'e-waiting': tgt('waiting'),
+            'f-bare-merged': tgt('created', { pr_state: 'merged' }),
+            'g-bare-open': tgt('created', { pr_state: 'open' }),
+            'h-dismissed': tgt('dismissed'),
+        }));
+        out.extra = {
+            counts: bpStateCounts(entries),
+            states: groupStateEntries(bpStateCounts(entries)).map(function (e) { return e.n + ' ' + e.label; }),
+        };
+    """)
+    assert r["extra"]["counts"] == {"pending": 1, "merged": 2, "bp_missing": 2, "bp_waiting": 1, "bp_untracked": 1}
+    # missing first, then the usual order; dismissed targets are not counted at all
+    assert r["extra"]["states"] == ["2 not created", "1 CI pending", "2 merged", "1 waiting for bot", "1 not tracked"]
+
+
+def test_group_rollup_is_the_most_pressing_state_with_the_breakdown_as_tooltip():
+    r = _run_group("""
+        out.extra = {
+            mixed: groupRollup({ failed: 1, ready: 2, merged: 1 }),
+            missing: groupRollup({ bp_missing: 2, merged: 3 }),
+            done: groupRollup({ merged: 3 }),
+            late: groupRollup({ merged: 2, bp_untracked: 1 }),
+            empty: groupRollup({}),
+        };
+    """)
+    x = r["extra"]
+    assert x["mixed"] == {"cls": "failed", "label": "1 CI failed", "title": "1 CI failed · 2 passing · 1 merged"}
+    assert x["missing"]["label"] == "2 not created" and x["missing"]["cls"] == "failed"
+    assert x["done"] == {"cls": "merged", "label": "All merged", "title": "3 merged"}
+    assert x["late"]["label"] == "1 not tracked"
+    assert x["empty"]["label"] == "No PRs"

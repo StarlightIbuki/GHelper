@@ -59,7 +59,6 @@
         @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
         button.is-syncing svg { animation: spin 0.8s linear infinite; transform-origin: center; }
         .pr-status-pill.status-retrying::before { animation: pulse-dot 1.2s ease-in-out infinite; }
-        .group-status-pill.status-retrying::before { animation: pulse-dot 1.2s ease-in-out infinite; }
 
         /* ── Status filter bar ───────────────────────────────────── */
         .tracker-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; }
@@ -80,18 +79,6 @@
         .tf-chip-clear { font-size: 12px; color: #0969da; background: none; border: none; cursor: pointer; padding: 4px 6px; }
         .tf-chip-clear:hover { text-decoration: underline; }
 
-        /* ── Backport group status pills ─────────────────────────── */
-        .group-status-pills { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 5px; }
-        .group-status-pill {
-            display: inline-flex; align-items: center; gap: 3px;
-            padding: 1px 7px 1px 5px; border-radius: 999px;
-            font-size: 10px; font-weight: 600; white-space: nowrap;
-        }
-        .group-status-pill::before {
-            content: ''; display: inline-block;
-            width: 5px; height: 5px; border-radius: 50%; background: currentColor;
-        }
-
         /* ── PR type chip (feat / fix / ...) ─────────────────────── */
         .type-chip {
             display: inline-flex; align-items: center; flex-shrink: 0;
@@ -109,19 +96,6 @@
         .type-chore, .type-ci, .type-build, .type-style, .type-deps { background: #f6f8fa; color: #57606a; border-color: #d0d7de; }
         .type-other    { background: #f6f8fa; color: #57606a; border-color: #d0d7de; }
 
-        /* ── Backport group progress hint ────────────────────────── */
-        .group-progress { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-        .group-progress-bar { display: flex; width: 90px; height: 6px; border-radius: 3px; overflow: hidden; background: #eaeef2; flex-shrink: 0; }
-        .group-progress-bar span { display: block; height: 100%; }
-        .gp-merged { background: #8250df; }
-        .gp-ready  { background: #2da44e; }
-        .gp-action { background: #d4651a; }
-        .gp-wait   { background: #d0d7de; }
-        .group-progress b { font-weight: 600; }
-        .group-progress .gp-t-merged { color: #8250df; }
-        .group-progress .gp-t-ready  { color: #1a7f37; }
-        .group-progress .gp-t-action { color: #953800; }
-
         /* ── PR card (one tracked PR row) ────────────────────────── */
         .pr-card { border-bottom: 1px solid var(--line); }
         .pr-card:last-child { border-bottom: none; }
@@ -133,7 +107,11 @@
         .pr-card:hover .pr-card-main { background: #fafbfc; }
         /* Let the wide log <pre> scroll instead of stretching the 1fr grid column. */
         .pr-card-body { min-width: 0; }
-        .pr-card-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        /* Name first, status last: titles start at the same x on every row; the pill sits at the right edge. */
+        .pr-card-top { display: flex; align-items: flex-start; gap: 8px; }
+        .pr-card-top > .pr-status-pill { order: 9; margin-left: auto; margin-top: 1px; }
+        .pr-card-top > .pr-title, .pr-card-top > .group-title, .pr-card-top > .branch-chip { min-width: 0; }
+        .pr-card-top > .pr-title, .pr-card-top > .group-title { flex: 1 1 auto; }
         .pr-title { font-weight: 600; font-size: 14px; color: var(--primary); text-decoration: none; word-break: break-word; }
         .pr-title:hover { text-decoration: underline; }
         .pr-card-meta {
@@ -357,56 +335,42 @@
         .ref-chip.ref-closed { background: #f6f8fa; color: var(--muted); border-color: var(--line); }
         .ref-chip.ref-done { background: #dafbe1; color: #1a7f37; border-color: #4ac26b; }
         .ref-more { font-size: 11px; color: var(--muted); }
-        .group-refs-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+        .group-src { color: var(--muted); text-decoration: none; }
+        .group-src:hover { color: var(--primary); text-decoration: underline; }
         .group-refs-hint { font-size: 11px; color: #1a7f37; font-weight: 600; }
+
+        /* ── Group (backport / same-title PRs) ───────────────────── */
+        /* Header and rows without a tracked PR share the PR card's grid, so every column lines up. */
+        .group-shell { --accent: #8250df; position: relative; border-bottom: 1px solid var(--line); }
+        .group-shell:last-child { border-bottom: none; }
+        .group-shell::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
+        .group-shell.has-missing { --accent: #cf222e; }
+        .group-row, .bp-target {
+            display: grid; grid-template-columns: 14px 18px 1fr auto;
+            gap: 8px 10px; align-items: start;
+            padding: 14px 20px 14px 14px; border-bottom: 1px solid var(--line);
+        }
+        .group-row { background: #f6f8fa; cursor: pointer; user-select: none; transition: background 0.15s; }
+        .group-row:hover { background: #eef1f4; }
+        .group-title { color: var(--text); font-weight: 600; font-size: 14px; word-break: break-word; }
+        .group-caret { display: inline-flex; align-items: center; justify-content: center; width: 20px; color: var(--muted); font-size: 12px; flex-shrink: 0; }
+        .group-remove { opacity: 0; transition: opacity .12s; }
+        .group-row:hover .group-remove, .group-remove:focus-visible { opacity: 1; }
+        .group-refs-hint { font-size: 11px; color: #1a7f37; font-weight: 600; }
+        .bp-target.bp-missing { background: #fff5f4; }
+        .bp-target.bp-dismissed { opacity: 0.55; }
+        .bp-target button { font-size: 11px; padding: 2px 9px; }
         .branch-chip {
             display: inline-flex; align-items: center; gap: 4px;
             background: #fbefff; color: #8250df; border: 1px solid #d8b4fe;
             border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 500;
         }
-
-        /* ── Backport group row ──────────────────────────────────── */
-        .group-shell { border-bottom: 1px solid var(--line); }
-        .group-shell:last-child { border-bottom: none; }
-        .group-shell.is-backport { border-left: 3px solid #8250df; }
-        .group-row {
-            display: grid; grid-template-columns: 14px 18px 1fr auto;
-            gap: 8px 10px; align-items: start;
-            padding: 12px 20px 12px 14px;
-            border-bottom: 1px solid var(--line);
-            background: #faf5ff; cursor: pointer;
-            user-select: none; transition: background 0.15s;
-        }
-        .group-row:hover { background: #f2e9ff; }
-        .group-row-check { display: flex; align-items: flex-start; padding-top: 3px; }
-        .group-row-check input { width: 14px; height: 14px; cursor: pointer; flex-shrink: 0; }
-        .group-head-left { display: flex; align-items: flex-start; gap: 10px; }
-        .backport-icon { color: #8250df; margin-top: 1px; flex-shrink: 0; }
-        .group-title { color: var(--text); font-size: 15px; font-weight: 600; line-height: 1.3; }
-        .group-subtitle { color: var(--muted); font-size: 12px; margin-top: 4px; }
-        .group-branches-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-        .group-caret { color: var(--muted); font-size: 12px; padding-top: 3px; flex-shrink: 0; }
-
-        /* ── Backport targets (rows with no tracked PR) ─────────── */
-        .group-shell.has-missing { border-left-color: #cf222e; }
-        .bp-target {
-            display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
-            padding: 10px 20px 10px 42px; border-bottom: 1px solid var(--line); font-size: 13px;
-        }
-        .bp-target:last-child { border-bottom: none; }
-        .bp-target.bp-missing { background: #fff5f4; }
-        .bp-target.bp-dismissed { opacity: 0.55; }
-        .bp-target .bp-note { color: var(--muted); font-size: 12px; flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
-        .bp-target button { font-size: 11px; padding: 2px 9px; }
         .branch-chip.bp-missing   { background: #ffebe9; color: #cf222e; border-color: #ffcecb; font-weight: 700; }
         .branch-chip.bp-waiting   { background: #f6f8fa; color: #57606a; border-color: #d0d7de; }
         .branch-chip.bp-created   { background: #fff8c5; color: #9a6700; border-color: #eac54f; }
         .branch-chip.bp-closed    { background: #f6f8fa; color: #57606a; border-color: #d0d7de; }
         .branch-chip.bp-merged    { background: #fbefff; color: #8250df; border-color: #d8b4fe; }
         .branch-chip.bp-dismissed { background: #f6f8fa; color: #8c959f; border-color: #d0d7de; text-decoration: line-through; }
-        .gp-missing { background: #cf222e; }
-        .group-progress .gp-t-missing { color: #cf222e; font-weight: 600; }
-        .bp-remove { font-size: 11px; padding: 0 6px; line-height: 18px; margin-right: 6px; }
 
         /* ── Assigned PRs wizard ─────────────────────────────────── */
         .assigned-summary { font-size: 13px; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1014,10 +978,32 @@
             }).sort((a, b) => (BP_RANK[a.key] - BP_RANK[b.key]) || a.branch.localeCompare(b.branch));
         }
 
+        // One count per state for the group's status pills: tracked PRs keep their CI state,
+        // targets without a tracked PR count as what they are. Dismissed targets are not counted.
+        function bpStateCounts(entries) {
+            const c = {};
+            const bump = k => { c[k] = (c[k] || 0) + 1; };
+            entries.forEach(e => {
+                if (e.key === 'dismissed') return;
+                if (e.tracker) { trackerStateKeys(e.tracker).forEach(bump); return; }
+                bump({ missing: 'bp_missing', waiting: 'bp_waiting', merged: 'merged', closed: 'closed', created: 'bp_untracked' }[e.key]);
+            });
+            return c;
+        }
+
         function bpGroupVisible(g, displayIds) {
             if (missingBackportOnly) return bpMissingCount(g) > 0;
             if (statusFilter.size === 0) return true;
             return (g.member_ids || []).some(id => displayIds.has(id));
+        }
+
+        // A row without a tracked PR, in the same grid as a PR card.
+        function bpRowHtml(o) {
+            const { cls, pill, label, note, actions } = o;
+            return `<div class="bp-target ${cls}"><span class="drag-handle-spacer"></span><span></span>`
+                + `<div class="pr-card-body"><div class="pr-card-top">${pill}${label}</div>`
+                + `${note ? `<div class="pr-card-meta">${note}</div>` : ''}</div>`
+                + `<div class="pr-actions">${actions || ''}</div></div>`;
         }
 
         function renderBpTarget(g, e) {
@@ -1046,7 +1032,7 @@
                 note = `${prLink} not tracked`;
                 if (key === 'created') actions = btn('Track', 'bpTrack');
             }
-            return `<div class="bp-target bp-${key}">${chip}${pill}<span class="bp-note">${note}</span>${actions}</div>`;
+            return bpRowHtml({ cls: `bp-${key}`, pill, label: chip, note, actions });
         }
 
         function renderBackportGroup(g, repo, displayIds, validGroupIds) {
@@ -1056,8 +1042,6 @@
             const active = entries.length - (counts.dismissed || 0);
             const missing = counts.missing || 0;
             const merged = counts.merged || 0;
-            const inflight = (counts.created || 0) + (counts.closed || 0);
-            const waiting = counts.waiting || 0;
             const byId = new Map(trackerRows.map(t => [t.id, t]));
             const source = byId.get(g.source_tracker_id);
             const backportRows = entries.map(e => e.tracker).filter(Boolean);
@@ -1065,54 +1049,37 @@
             const groupId = `bp::${repo}::${g.id}`;
             validGroupIds.add(groupId);
             const isExpanded = expandedBackportGroups.has(groupId);
-            const seg = (cls, n) => n > 0 ? `<span class="${cls}" style="width:${(n / active * 100).toFixed(2)}%"></span>` : '';
-            const parts = [`<b class="gp-t-merged">${merged}/${active} merged</b>`];
-            if (missing) parts.push(`<span class="gp-t-missing">${missing} not created</span>`);
-            if (inflight) parts.push(`${inflight} in progress`);
-            if (waiting) parts.push(`${waiting} waiting for bot`);
-            if (g.complete) parts.push('<span class="gp-t-ready">complete</span>');
-            const progress = active > 0
-                ? `<div class="group-progress"><span class="group-progress-bar">${seg('gp-merged', merged)}${seg('gp-ready', inflight)}${seg('gp-wait', waiting)}${seg('gp-missing', missing)}</span>${parts.join(' · ')}</div>`
-                : '';
-            const missingPill = missing
-                ? `<div class="group-status-pills"><span class="group-status-pill status-failed">${missing} not created</span></div>` : '';
             const refs = uniqueRefs(source ? [source, ...backportRows] : backportRows);
             const allDone = Boolean(g.complete) && merged > 0;
-            const allSelected = memberIds.length > 0 && memberIds.every(id => selectedTrackers.has(id));
             const branchChips = entries.map(e => `<span class="branch-chip bp-${e.key}" title="${escapeHtml(e.key)}">${escapeHtml(e.branch)}</span>`).join('');
             const sourceRow = source
-                ? (displayIds.has(source.id) ? renderTrackerRow(source, { draggable: false, hideRefs: true }) : '')
-                : `<div class="bp-target"><span class="type-chip type-other">source</span><span class="bp-note"><a href="${escapeHtml(g.source_url)}" target="_blank" rel="noopener noreferrer">#${Number(g.source_number)} ↗</a> merged ${escapeHtml(bpAgo(g.merged_at))} · not tracked</span>`
-                    + `<button type="button" class="secondary" data-url="${escapeHtml(g.source_url)}" onclick="bpTrack(this)">Track</button></div>`;
+                ? (displayIds.has(source.id) ? renderTrackerRow(source, { draggable: false, hideRefs: true, hideType: true }) : '')
+                : bpRowHtml({
+                    cls: '', pill: '<span class="pr-status-pill status-merged">Merged</span>',
+                    label: '<span class="type-chip type-other">source</span>',
+                    note: `<a href="${escapeHtml(g.source_url)}" target="_blank" rel="noopener noreferrer">#${Number(g.source_number)} ↗</a> merged ${escapeHtml(bpAgo(g.merged_at))} · not tracked`,
+                    actions: `<button type="button" class="secondary" data-url="${escapeHtml(g.source_url)}" onclick="bpTrack(this)">Track</button>`,
+                });
             const showPlaceholders = statusFilter.size === 0;
             const rows = entries.map(e => e.tracker
-                ? (displayIds.has(e.tracker.id) ? renderTrackerRow(e.tracker, { draggable: false, hideRefs: true }) : '')
+                ? (displayIds.has(e.tracker.id) ? renderTrackerRow(e.tracker, { draggable: false, hideRefs: true, hideType: true }) : '')
                 : (showPlaceholders ? renderBpTarget(g, e) : '')).join('');
+            const header = groupHeaderHtml({
+                id: groupId, drag: false, expanded: isExpanded,
+                selected: memberIds.length > 0 && memberIds.every(id => selectedTrackers.has(id)), canSelect: memberIds.length > 0,
+                rollup: groupRollup(bpStateCounts(entries)),
+                type: g.pr_type, title: normalizeAggregateTitle(g.title) || g.title || `#${g.source_number}`,
+                meta: [
+                    `<a href="${escapeHtml(g.source_url)}" target="_blank" rel="noopener noreferrer" class="mono group-src">#${Number(g.source_number)}</a>`,
+                    `merged ${escapeHtml(bpAgo(g.merged_at))}`,
+                    active > 0 ? `${merged}/${active} merged` : '',
+                ],
+                chips: branchChips, refs: refs.length ? refChipsHtml(refs, allDone, 5) : '', done: allDone,
+                actions: `<button type="button" class="secondary icon-btn icon-btn-danger group-remove" title="Remove this group (tracked PRs stay tracked)" aria-label="Remove group" data-gid="${escapeHtml(g.id)}" onclick="event.stopPropagation(); bpRemoveGroup(this)">${TRASH_SVG}</button>`,
+            });
             return `
-                <div class="group-shell is-backport${missing ? ' has-missing' : ''}">
-                    <div class="group-row" data-group-id="${escapeHtml(groupId)}">
-                        <span></span>
-                        <label class="group-row-check" title="Select all tracked PRs in this group">
-                            <input type="checkbox" class="group-select-cb" data-group-id="${escapeHtml(groupId)}" ${allSelected ? 'checked' : ''}${memberIds.length ? '' : ' disabled'}>
-                        </label>
-                        <div>
-                            <div class="group-head-left">
-                                <svg class="backport-icon" viewBox="0 0 16 16" width="15" height="15" style="fill:currentColor" aria-hidden="true"><path d="M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.492 2.492 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z"/></svg>
-                                <div>
-                                    <div class="group-title">${typeChip(g.pr_type)} ${escapeHtml(normalizeAggregateTitle(g.title) || g.title || `#${g.source_number}`)}</div>
-                                    <div class="group-subtitle"><a href="${escapeHtml(g.source_url)}" target="_blank" rel="noopener noreferrer">#${Number(g.source_number)}</a> merged ${escapeHtml(bpAgo(g.merged_at))} · ${entries.length} target branch${entries.length === 1 ? '' : 'es'}</div>
-                                    ${progress}
-                                    ${missingPill}
-                                    ${groupStatusPills(backportRows)}
-                                    ${refs.length ? `<div class="group-refs-row">${refChipsHtml(refs, allDone, 5)}${allDone ? '<span class="group-refs-hint">all merged — update ticket</span>' : ''}</div>` : ''}
-                                    <div class="group-branches-row">${branchChips}</div>
-                                </div>
-                            </div>
-                        </div>
-                        <span class="group-caret">
-                            <button type="button" class="secondary bp-remove" title="Remove this group (tracked PRs stay tracked)" data-gid="${escapeHtml(g.id)}" onclick="event.stopPropagation(); bpRemoveGroup(this)">✕</button>${isExpanded ? '▼' : '▶'}
-                        </span>
-                    </div>
+                <div class="group-shell${missing ? ' has-missing' : ''}">
+                    ${header}
                     <div style="display:${isExpanded ? 'block' : 'none'};">${sourceRow}${rows}</div>
                 </div>`;
         }
@@ -2239,20 +2206,6 @@
             return c;
         }
 
-        function groupProgressHtml(items) {
-            const c = groupProgress(items);
-            const total = items.length;
-            const seg = (cls, n) => n > 0 ? `<span class="${cls}" style="width:${(n / total * 100).toFixed(2)}%"></span>` : '';
-            const parts = [`<b class="gp-t-merged">${c.merged}/${total} merged</b>`];
-            if (c.ready) parts.push(`<span class="gp-t-ready">${c.ready} ready</span>`);
-            if (c.action) parts.push(`<span class="gp-t-action">${c.action} need action</span>`);
-            if (c.wait) parts.push(`${c.wait} waiting`);
-            if (c.closed) parts.push(`${c.closed} closed`);
-            return `<div class="group-progress" title="Merged / ready to merge / need action / waiting on CI">`
-                + `<span class="group-progress-bar">${seg('gp-merged', c.merged)}${seg('gp-ready', c.ready)}${seg('gp-action', c.action)}${seg('gp-wait', c.wait + c.closed)}</span>`
-                + parts.join(' · ') + `</div>`;
-        }
-
         function summarizeBackportGroup(items) {
             const summary = {};
             items.forEach((t) => {
@@ -2272,27 +2225,68 @@
             return chunks.join(' • ') || 'unknown';
         }
 
-        function groupStatusPills(items) {
+        function trackerStateCounts(items) {
             const counts = {};
             items.forEach(t => {
                 trackerStateKeys(t).forEach(s => { counts[s] = (counts[s] || 0) + 1; });
             });
-            const pills = [];
-            const add = (cls, label, n) => {
-                if (n > 0) pills.push(`<span class="group-status-pill ${cls}">${n} ${label}</span>`);
-            };
-            add('status-retrying',     'retrying',      counts.retrying);
-            add('status-failed',       'CI failed',     counts.failed);
-            add('status-needs-action', 'merge conflicts', counts.conflict);
-            add('status-needs-review', 'needs reviews', counts.review);
-            add('status-needs-action', 'needs labels',  counts.labels);
-            add('status-closed',       'closed',        counts.closed);
-            add('status-running',      'CI pending',    counts.pending);
-            add('status-passing',      'passing',       counts.ready);
-            add('status-merged',       'merged',        counts.merged);
-            add('status-needs-action', 'no CI runs',    counts.unavailable);
-            add('status-unknown',      'unknown',       counts.unknown);
-            return pills.length ? `<div class="group-status-pills">${pills.join('')}</div>` : '';
+            return counts;
+        }
+
+        // Group states in the order they matter. bp_* are backport targets with no tracked PR (see bpStateCounts).
+        function groupStateEntries(counts) {
+            const states = [
+                ['bp_missing',   'failed',       'not created'],
+                ['retrying',     'retrying',     'retrying'],
+                ['failed',       'failed',       'CI failed'],
+                ['conflict',     'needs-action', 'merge conflicts'],
+                ['review',       'needs-review', 'needs reviews'],
+                ['labels',       'needs-action', 'needs labels'],
+                ['closed',       'closed',       'closed'],
+                ['pending',      'running',      'CI pending'],
+                ['ready',        'passing',      'passing'],
+                ['merged',       'merged',       'merged'],
+                ['unavailable',  'needs-action', 'no CI runs'],
+                ['bp_waiting',   'running',      'waiting for bot'],
+                ['bp_untracked', 'unknown',      'not tracked'],
+                ['unknown',      'unknown',      'unknown'],
+            ];
+            return states.filter(([key]) => counts[key] > 0)
+                .map(([key, cls, label]) => ({ key, cls, label, n: counts[key] }));
+        }
+
+        // The one status pill of a group: its most pressing state, with the full breakdown as tooltip.
+        function groupRollup(counts) {
+            const entries = groupStateEntries(counts);
+            const title = entries.map(e => `${e.n} ${e.label}`).join(' · ');
+            if (!entries.length) return { cls: 'unknown', label: 'No PRs', title };
+            const lead = entries.find(e => e.key !== 'merged');
+            if (!lead) return { cls: 'merged', label: 'All merged', title };
+            return { cls: lead.cls, label: `${lead.n} ${lead.label}`, title };
+        }
+
+        const TRASH_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" style="fill:currentColor" aria-hidden="true"><path d="M6.5 1.75a.75.75 0 0 0-.75.75V3h-2a.75.75 0 0 0 0 1.5h.433l.667 8.36A1.75 1.75 0 0 0 6.594 14.5h2.812a1.75 1.75 0 0 0 1.744-1.64l.667-8.36h.433a.75.75 0 0 0 0-1.5h-2v-.5a.75.75 0 0 0-.75-.75h-3Zm2.25 1.25v.5h-1.5V3h1.5Zm-2.827 1.5h4.154l-.642 8.048a.25.25 0 0 1-.249.234H6.594a.25.25 0 0 1-.249-.234L5.923 4.5Zm1.077 1.75a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0V7a.75.75 0 0 1 .75-.75Zm3 0a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0V7a.75.75 0 0 1 .75-.75Z"/></svg>`;
+
+        // Header of every group, laid out like a PR card: pill, type, title / meta line / actions.
+        // o: { id, drag, expanded, selected, canSelect, rollup, type, title, meta[], chips, refs, done, actions }
+        function groupHeaderHtml(o) {
+            const meta = o.meta.filter(Boolean).join('<span class="meta-sep">·</span>');
+            const extras = (o.chips || '') + (o.refs || '') + (o.done ? '<span class="group-refs-hint">all merged — update ticket</span>' : '');
+            return `
+                <div class="group-row" data-group-id="${escapeHtml(o.id)}">
+                    ${o.drag ? `<span class="drag-handle" title="Drag to reorder">${DRAG_HANDLE_SVG}</span>` : '<span class="drag-handle-spacer"></span>'}
+                    <label class="pr-select-label group-row-check" title="Select all tracked PRs in this group">
+                        <input type="checkbox" class="group-select-cb" data-group-id="${escapeHtml(o.id)}" ${o.selected ? 'checked' : ''}${o.canSelect ? '' : ' disabled'}>
+                    </label>
+                    <div class="pr-card-body">
+                        <div class="pr-card-top">
+                            <span class="pr-status-pill status-${o.rollup.cls}" title="${escapeHtml(o.rollup.title)}">${escapeHtml(o.rollup.label)}</span>
+                            <span class="group-title">${escapeHtml(o.title)}</span>
+                        </div>
+                        <div class="pr-card-meta">${typeChip(o.type)}${meta}${extras}</div>
+                    </div>
+                    <div class="pr-actions">${o.actions || ''}<span class="group-caret">${o.expanded ? '▼' : '▶'}</span></div>
+                </div>`;
         }
 
         function summarizeGroupStatus(items) {
@@ -2671,11 +2665,11 @@
                         </label>
                         <div class="pr-card-body">
                             <div class="pr-card-top">
-                                <span class="pr-status-pill status-${info.cls}">${escapeHtml(info.label)}</span>
-                                ${typeChip(t.pr_type)}
+                                <span class="pr-status-pill status-${info.cls}" title="${escapeHtml(info.label)}">${escapeHtml(info.label)}</span>
                                 <a href="${escapeHtml(t.target)}" target="_blank" rel="noopener noreferrer" class="pr-title">${escapeHtml(t.pr_title || t.target)}</a>
                             </div>
                             <div class="pr-card-meta">
+                                ${opts.hideType ? '' : typeChip(t.pr_type)}
                                 <span class="mono">#${t.pr_number || '?'}</span>
                                 ${backportChip}
                                 ${conflictChip}
@@ -2854,40 +2848,27 @@
                             validGroupIds.add(groupId);
                             const isExpanded = expandedBackportGroups.has(groupId);
 
-                            const branches = [...new Set(items
-                                .filter(t => t.is_backport)
-                                .map(t => String(t.backport_target || '').trim())
-                                .filter(Boolean))
-                            ];
                             const groupType = (items.find(t => !t.is_backport && t.pr_type) || items.find(t => t.pr_type) || {}).pr_type || '';
                             const groupRefs = uniqueRefs(items);
                             const groupDone = allMerged(groupMembers(repo, group.key));
-                            const groupAllSelected = items.length > 0 && items.every(t => selectedTrackers.has(t.id));
-                            const groupTrackerIds = items.map(t => t.id).join(',');
+                            const mergedCount = groupProgress(items).merged;
+                            const chips = items.filter(t => t.is_backport && t.backport_target).map(t => {
+                                const s = classifyTrackerState(t);
+                                const key = s === 'merged' ? 'merged' : s === 'closed' ? 'closed' : 'created';
+                                return `<span class="branch-chip bp-${key}" title="${escapeHtml(s)}">${escapeHtml(String(t.backport_target).trim())}</span>`;
+                            }).join('');
                             return `
-                                <div class="group-shell is-backport" data-tracker-ids="${escapeHtml(groupTrackerIds)}">
-                                    <div class="group-row" data-group-id="${escapeHtml(groupId)}">
-                                        <span class="drag-handle" title="Drag to reorder">${DRAG_HANDLE_SVG}</span>
-                                        <label class="group-row-check" title="Select all PRs in this group">
-                                            <input type="checkbox" class="group-select-cb" data-group-id="${escapeHtml(groupId)}" ${groupAllSelected ? 'checked' : ''}>
-                                        </label>
-                                        <div>
-                                            <div class="group-head-left">
-                                                <svg class="backport-icon" viewBox="0 0 16 16" width="15" height="15" style="fill:currentColor" aria-hidden="true"><path d="M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.492 2.492 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z"/></svg>
-                                                <div>
-                                                    <div class="group-title">${typeChip(groupType)} ${escapeHtml(group.title)}</div>
-                                                    <div class="group-subtitle">${items.length} backport PRs</div>
-                                                    ${groupProgressHtml(items)}
-                                                    ${groupStatusPills(items)}
-                                                    ${groupRefs.length ? `<div class="group-refs-row">${refChipsHtml(groupRefs, groupDone, 5)}${groupDone ? '<span class="group-refs-hint">all merged — update ticket</span>' : ''}</div>` : ''}
-                                                    ${branches.length > 0 ? `<div class="group-branches-row">${branches.map(b => `<span class="branch-chip">${escapeHtml(b)}</span>`).join('')}</div>` : ''}
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <span class="group-caret">${isExpanded ? '▼' : '▶'}</span>
-                                    </div>
+                                <div class="group-shell" data-tracker-ids="${escapeHtml(items.map(t => t.id).join(','))}">
+                                    ${groupHeaderHtml({
+                                        id: groupId, drag: true, expanded: isExpanded,
+                                        selected: items.every(t => selectedTrackers.has(t.id)), canSelect: true,
+                                        rollup: groupRollup(trackerStateCounts(items)),
+                                        type: groupType, title: group.title,
+                                        meta: [`${items.length} PRs`, `${mergedCount}/${items.length} merged`],
+                                        chips, refs: groupRefs.length ? refChipsHtml(groupRefs, groupDone, 5) : '', done: groupDone,
+                                    })}
                                     <div style="display:${isExpanded ? 'block' : 'none'};">
-                                        ${items.map(t => renderTrackerRow(t, { draggable: false, hideRefs: true })).join('')}
+                                        ${items.map(t => renderTrackerRow(t, { draggable: false, hideRefs: true, hideType: true })).join('')}
                                     </div>
                                 </div>
                             `;
