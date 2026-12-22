@@ -33,6 +33,7 @@ FUNCTIONS = [
     "bpAgo",
     "bpMissingCount",
     "bpTargetKey",
+    "bpBranchCmp",
     "bpEntries",
     "trackerStateKeys",
     "bpStateCounts",
@@ -56,7 +57,7 @@ RUNTIME = _runtime()
 pytestmark = pytest.mark.skipif(RUNTIME is None, reason="no JS runtime (node or jsc) available")
 
 
-CONSTANTS = ["BP_RANK"]
+CONSTANTS = ["BRANCH_ICON"]
 
 
 def _extract_const(source: str, name: str) -> str:
@@ -383,19 +384,19 @@ def test_source_pr_with_notifications_off_is_silent_but_still_remembered():
     assert json.loads(r["stored"]["ghelper.bpAlerted"]) == ["g1|a|1"]
 
 
-def test_targets_sort_missing_first_and_merged_after_open_ones():
+def test_targets_sort_newest_version_first_regardless_of_state():
     r = _run_group("""
         var t = pr('Merged');
         trackerRows = [t];
         out.extra = bpEntries(grp('g1', {
-            'z-dismissed': tgt('dismissed'), 'm-merged': tgt('created', { pr_state: 'merged' }),
-            'w-wait': tgt('waiting'), 'c-open': tgt('created', { pr_state: 'open' }),
-            'a-missing': tgt('missing'), 'x-closed': tgt('created', { pr_state: 'closed' }),
-            'tracked-merged': tgt('created', { tracker_id: t.id }),
+            'release/3.4': tgt('dismissed'), 'release/3.9': tgt('created', { pr_state: 'merged' }),
+            'release/3.10': tgt('missing'), 'release/3.8': tgt('waiting'),
+            'release/3.7': tgt('created', { pr_state: 'closed' }),
+            'release/3.6': tgt('created', { tracker_id: t.id }),
         })).map(function (e) { return e.branch + ':' + e.key; });
     """)
-    assert r["extra"] == ["a-missing:missing", "x-closed:closed", "c-open:created", "w-wait:waiting",
-                          "m-merged:merged", "tracked-merged:merged", "z-dismissed:dismissed"]
+    assert r["extra"] == ["release/3.10:missing", "release/3.9:merged", "release/3.8:waiting",
+                          "release/3.7:closed", "release/3.6:merged", "release/3.4:dismissed"]
 
 
 def test_group_visibility_follows_the_filters():
