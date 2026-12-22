@@ -240,3 +240,15 @@ def test_session_resolve_ref(tmp_path, monkeypatch):
     assert _resolve_session_ref("#1") == "first\n"
     assert _resolve_session_ref("#2") == "second\n"
     assert _resolve_session_ref("#99") is None
+
+
+def test_extract_pr_type():
+    from ghelper.cli import _extract_pr_type
+    assert _extract_pr_type("feat(ci): improve retries") == "feat"
+    assert _extract_pr_type("Fix!: tweak") == "fix"
+    assert _extract_pr_type("chore(backport): fix(x): foo") == "fix"
+    assert _extract_pr_type("[Backport release/3.10] feat: foo") == "feat"
+    assert _extract_pr_type("chore(deps): bump") == "chore"
+    assert _extract_pr_type("Note: something") == ""
+    assert _extract_pr_type("plain title") == ""
+    assert _build_pr_display_meta("fix(x): y", "br")["pr_type"] == "fix"

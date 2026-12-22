@@ -206,6 +206,35 @@ def _clean_pr_title(title: str) -> str:
     return _CONVENTIONAL_TITLE_PREFIX_RE.sub("", text)
 
 
+_PR_TYPES = frozenset({
+    "feat", "fix", "chore", "refactor", "perf", "docs", "test", "tests",
+    "style", "build", "ci", "revert", "hotfix", "deps",
+})
+_PR_TYPE_PREFIX_RE = re.compile(
+    r"^(?:\[[^\]]+\]\s+)?(?P<type>[a-zA-Z][a-zA-Z0-9_-]*)(?:\((?P<scope>[^)]+)\))?!?:\s+"
+)
+
+
+def _extract_pr_type(title: str) -> str:
+    """Conventional-commit type of a PR title ("feat", "fix", ...), or "".
+
+    Backport wrappers such as ``chore(backport): fix: foo`` are peeled so the
+    type of the original change wins.
+    """
+    text = (title or "").strip()
+    for _ in range(3):
+        m = _PR_TYPE_PREFIX_RE.match(text)
+        if not m:
+            return ""
+        kind = m.group("type").lower()
+        scope = (m.group("scope") or "").lower()
+        if kind == "backport" or (kind == "chore" and "backport" in scope):
+            text = text[m.end():]
+            continue
+        return kind if kind in _PR_TYPES else ""
+    return ""
+
+
 def _extract_backport_target_branch(title: str, head_ref: str) -> str:
     # Try explicit backport/cherry-pick keyword in title or head ref
     for source in (title, head_ref):
@@ -261,6 +290,7 @@ def _build_pr_display_meta(title: str, head_ref: str, body: str = "") -> dict[st
     return {
         "pr_title": cleaned,
         "pr_base_title": base_title,
+        "pr_type": _extract_pr_type(title),
         "is_backport": is_backport,
         "backport_target": backport_target,
         "backport_source_pr": source_pr,

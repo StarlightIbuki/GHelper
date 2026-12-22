@@ -445,6 +445,7 @@ class JSONRPCServer:
         tracker["last_action"] = "status-cached"
         tracker["pr_title"] = str(meta.get("pr_title", title) or title)
         tracker["pr_base_title"] = str(meta.get("pr_base_title", title) or title)
+        tracker["pr_type"] = str(meta.get("pr_type", "") or "")
         tracker["is_backport"] = bool(meta.get("is_backport", False))
         tracker["backport_target"] = backport_target
         tracker["backport_source_pr"] = int(cached.get("source_pr", 0) or 0)
@@ -464,6 +465,7 @@ class JSONRPCServer:
                 "pr_number": int(tracker.get("pr_number", 0) or 0),
                 "pr_title": str(tracker.get("pr_title", "") or ""),
                 "pr_base_title": str(tracker.get("pr_base_title", "") or ""),
+                "pr_type": str(tracker.get("pr_type", "") or ""),
                 "is_backport": bool(tracker.get("is_backport", False)),
                 "backport_target": str(tracker.get("backport_target", "") or ""),
                 "backport_source_pr": int(tracker.get("backport_source_pr", 0) or 0),
@@ -475,6 +477,7 @@ class JSONRPCServer:
                     "pr_number": int(tracker.get("pr_number", 0) or 0),
                     "pr_title": str(tracker.get("pr_title", "") or ""),
                     "pr_base_title": str(tracker.get("pr_base_title", "") or ""),
+                    "pr_type": str(tracker.get("pr_type", "") or ""),
                     "is_backport": bool(tracker.get("is_backport", False)),
                     "backport_target": str(tracker.get("backport_target", "") or ""),
                     "backport_source_pr": int(tracker.get("backport_source_pr", 0) or 0),
@@ -538,6 +541,7 @@ class JSONRPCServer:
                 "pr_number": 0,
                 "pr_title": "",
                 "pr_base_title": "",
+                "pr_type": "",
                 "is_backport": False,
                 "backport_target": "",
                 "backport_source_pr": 0,
@@ -736,6 +740,7 @@ class JSONRPCServer:
                     "pr_number": int(raw.get("pr_number", 0) or 0),
                     "pr_title": str(raw.get("pr_title", "") or ""),
                     "pr_base_title": str(raw.get("pr_base_title", "") or ""),
+                    "pr_type": str(raw.get("pr_type", "") or ""),
                     "is_backport": bool(raw.get("is_backport", False)),
                     "backport_target": _normalize_backport_target(raw.get("backport_target", "")),
                     "backport_source_pr": int(raw.get("backport_source_pr", 0) or 0),
@@ -1001,6 +1006,7 @@ class JSONRPCServer:
             tracker["pr_number"] = pr_number
             tracker["pr_title"] = str(meta.get("pr_title", title) or title)
             tracker["pr_base_title"] = str(meta.get("pr_base_title", title) or title)
+            tracker["pr_type"] = str(meta.get("pr_type", "") or "")
             tracker["backport_target"] = backport_target
             tracker["backport_source_pr"] = int(meta.get("backport_source_pr", 0) or 0)
 
@@ -1631,6 +1637,7 @@ class JSONRPCServer:
                 "pr_number": 0,
                 "pr_title": "",
                 "pr_base_title": "",
+                "pr_type": "",
                 "is_backport": False,
                 "backport_target": "",
                 "backport_source_pr": 0,
