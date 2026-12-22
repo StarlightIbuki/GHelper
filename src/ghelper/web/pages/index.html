@@ -854,17 +854,20 @@
             }
         }
 
+        function desktopNotify(title, body, tag, url, sticky = false) {
+            if (!(notificationsEnabled && 'Notification' in window && Notification.permission === 'granted')) return;
+            try {
+                const n = new Notification(title, { body, tag, requireInteraction: sticky });
+                n.onclick = () => { window.focus(); if (url) window.open(url, '_blank'); n.close(); };
+            } catch { /* Notification construction can fail on some platforms; toast already shown */ }
+        }
+
         function notifyStatusChange(t, state) {
             const label = t.pr_title || t.target || `PR #${t.pr_number}`;
             const isGreen = state === 'ready';
             const title = isGreen ? 'CI passing' : 'CI failed';
             showToast(`${isGreen ? '✅' : '❌'} ${title}: ${label}`, isGreen ? 'success' : 'error', 6000);
-            if (notificationsEnabled && 'Notification' in window && Notification.permission === 'granted') {
-                try {
-                    const n = new Notification(title, { body: label, tag: `gh-tracker-${t.id}` });
-                    n.onclick = () => { window.focus(); if (t.target) window.open(t.target, '_blank'); };
-                } catch { /* Notification construction can fail on some platforms; toast already shown */ }
-            }
+            desktopNotify(title, label, `gh-tracker-${t.id}`, t.target);
         }
 
         // Ticket links (tracker.issue_refs). `done` marks "every PR is merged: go update the ticket".
@@ -906,8 +909,13 @@
             groups.forEach((items, k) => {
                 const refs = uniqueRefs(items);
                 const merged = allMerged(items);
-                if (refsMergedState.get(k) === false && merged && refs.length)
-                    showToast(`All ${items.length} PR${items.length === 1 ? '' : 's'} merged — update ${refs.map(r => r.label).join(', ')}`, 'success', 12000);
+                if (refsMergedState.get(k) === false && merged && refs.length && items.some(t => t.notify !== false)) {
+                    const labels = refs.map(r => r.label).join(', ');
+                    const n = items.length;
+                    const body = `All ${n} PR${n === 1 ? '' : 's'} merged — update ${labels}`;
+                    showToast(`🎉 ${body}`, 'success', 0);
+                    desktopNotify('Backports merged: update ticket', `${items[0].pr_base_title || items[0].pr_title || k}\n${body}`, `gh-group-${k}`, refs[0].url, true);
+                }
                 refsMergedState.set(k, merged);
             });
         }
