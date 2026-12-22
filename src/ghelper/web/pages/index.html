@@ -359,6 +359,13 @@
         .group-remove { opacity: 0; transition: opacity .12s; }
         .group-row:hover .group-remove, .group-remove:focus-visible { opacity: 1; }
         .group-refs-hint { font-size: 11px; color: #1a7f37; font-weight: 600; }
+        .group-members { margin-left: 24px; border-left: 2px solid color-mix(in srgb, var(--accent) 40%, transparent); background: #fcfcfd; }
+        .group-members > .pr-card:last-child, .group-members > .bp-target:last-child { border-bottom: none; }
+        .pr-member-target {
+            display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto !important;
+            font-family: var(--font-mono, monospace); font-size: 13px;
+        }
+        .pr-member-target svg { fill: currentColor; flex-shrink: 0; opacity: .7; }
         .bp-target.bp-missing { background: #fff5f4; }
         .bp-target.bp-dismissed { opacity: 0.55; }
         .bp-target button { font-size: 11px; padding: 2px 9px; }
@@ -970,14 +977,23 @@
             return 'created';
         }
 
-        const BP_RANK = { missing: 0, closed: 1, created: 2, waiting: 3, merged: 4, dismissed: 5 };
+        // Newest version first: release/3.10 before release/3.9 (numeric, not alphabetical).
+        function bpBranchCmp(a, b) {
+            const nums = s => (String(s || '').match(/\d+/g) || []).map(Number);
+            const x = nums(a), y = nums(b);
+            for (let i = 0; i < Math.max(x.length, y.length); i++) {
+                const d = (y[i] ?? -1) - (x[i] ?? -1);
+                if (d) return d;
+            }
+            return String(a || '').localeCompare(String(b || ''));
+        }
 
         function bpEntries(g) {
             const byId = new Map(trackerRows.map(t => [t.id, t]));
             return Object.entries(g.targets || {}).map(([branch, target]) => {
                 const tracker = target.tracker_id ? byId.get(target.tracker_id) : null;
                 return { branch, target, tracker, key: bpTargetKey(target, tracker) };
-            }).sort((a, b) => (BP_RANK[a.key] - BP_RANK[b.key]) || a.branch.localeCompare(b.branch));
+            }).sort((a, b) => bpBranchCmp(a.branch, b.branch));
         }
 
         // One count per state for the group's status pills: tracked PRs keep their CI state,
@@ -1055,7 +1071,7 @@
             const allDone = Boolean(g.complete) && merged > 0;
             const branchChips = entries.map(e => `<span class="branch-chip bp-${e.key}" title="${escapeHtml(e.key)}">${escapeHtml(e.branch)}</span>`).join('');
             const sourceRow = source
-                ? (displayIds.has(source.id) ? renderTrackerRow(source, { draggable: false, hideRefs: true, hideType: true }) : '')
+                ? (displayIds.has(source.id) ? renderTrackerRow(source, { draggable: false, hideRefs: true, hideType: true, member: true }) : '')
                 : bpRowHtml({
                     cls: '', pill: '<span class="pr-status-pill status-merged">Merged</span>',
                     label: '<span class="type-chip type-other">source</span>',
@@ -1064,7 +1080,7 @@
                 });
             const showPlaceholders = statusFilter.size === 0;
             const rows = entries.map(e => e.tracker
-                ? (displayIds.has(e.tracker.id) ? renderTrackerRow(e.tracker, { draggable: false, hideRefs: true, hideType: true }) : '')
+                ? (displayIds.has(e.tracker.id) ? renderTrackerRow(e.tracker, { draggable: false, hideRefs: true, hideType: true, member: true }) : '')
                 : (showPlaceholders ? renderBpTarget(g, e) : '')).join('');
             const header = groupHeaderHtml({
                 id: groupId, drag: false, expanded: isExpanded,
@@ -1082,7 +1098,7 @@
             return `
                 <div class="group-shell${missing ? ' has-missing' : ''}">
                     ${header}
-                    <div style="display:${isExpanded ? 'block' : 'none'};">${sourceRow}${rows}</div>
+                    <div class="group-members" style="display:${isExpanded ? 'block' : 'none'};">${sourceRow}${rows}</div>
                 </div>`;
         }
 
@@ -2650,9 +2666,11 @@
             ]);
             const checksHtml = buildChecksHtml(t, effectiveIgnore);
 
-            const backportChip = t.is_backport ? `
+            const BRANCH_ICON = `<svg viewBox="0 0 16 16" width="11" height="11" style="fill:currentColor;flex-shrink:0" aria-hidden="true"><path d="M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.492 2.492 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z"/></svg>`;
+            const memberTarget = opts.member && t.is_backport ? String(t.backport_target || '').trim() : '';
+            const backportChip = t.is_backport && !memberTarget ? `
                 <span class="branch-chip" title="Backport target branch">
-                    <svg viewBox="0 0 16 16" width="11" height="11" style="fill:currentColor;flex-shrink:0" aria-hidden="true"><path d="M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.492 2.492 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z"/></svg>
+                    ${BRANCH_ICON}
                     ${escapeHtml(t.backport_target || 'backport')}
                 </span>` : '';
             const conflictChip = t.has_conflicts && !['conflict', 'merged', 'closed'].includes(classifyTrackerState(t))
@@ -2671,7 +2689,9 @@
                         <div class="pr-card-body">
                             <div class="pr-card-top">
                                 <span class="pr-status-pill status-${info.cls}" title="${escapeHtml(info.label)}">${escapeHtml(info.label)}</span>
-                                <a href="${escapeHtml(t.target)}" target="_blank" rel="noopener noreferrer" class="pr-title">${escapeHtml(t.pr_title || t.target)}</a>
+                                ${memberTarget
+                                    ? `<a href="${escapeHtml(t.target)}" target="_blank" rel="noopener noreferrer" class="pr-title pr-member-target" title="${escapeHtml(t.pr_title || t.target)}">${BRANCH_ICON}${escapeHtml(memberTarget)}</a>`
+                                    : `<a href="${escapeHtml(t.target)}" target="_blank" rel="noopener noreferrer" class="pr-title">${escapeHtml(t.pr_title || t.target)}</a>`}
                             </div>
                             <div class="pr-card-meta">
                                 ${opts.hideType ? '' : typeChip(t.pr_type)}
@@ -2846,7 +2866,10 @@
 
                         const groups = [...grouped.values()];
                         return groups.map(group => {
-                            const items = group.items.slice().sort((a, b) => Number(a.pr_number || 0) - Number(b.pr_number || 0));
+                            const items = group.items.slice().sort((a, b) =>
+                                (Boolean(a.is_backport) - Boolean(b.is_backport))
+                                || bpBranchCmp(a.backport_target, b.backport_target)
+                                || Number(a.pr_number || 0) - Number(b.pr_number || 0));
                             if (items.length <= 1) return renderTrackerRow(items[0]);
 
                             const groupId = `${repo}::${group.key}`;
@@ -2872,8 +2895,8 @@
                                         meta: [`${items.length} PRs`, `${mergedCount}/${items.length} merged`],
                                         chips, refs: groupRefs.length ? refChipsHtml(groupRefs, groupDone, 5) : '', done: groupDone,
                                     })}
-                                    <div style="display:${isExpanded ? 'block' : 'none'};">
-                                        ${items.map(t => renderTrackerRow(t, { draggable: false, hideRefs: true, hideType: true })).join('')}
+                                    <div class="group-members" style="display:${isExpanded ? 'block' : 'none'};">
+                                        ${items.map(t => renderTrackerRow(t, { draggable: false, hideRefs: true, hideType: true, member: true })).join('')}
                                     </div>
                                 </div>
                             `;
