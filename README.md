@@ -322,6 +322,42 @@ Saved fields per repo:
 - `required_reviews`: minimum approvals on PR targets (advisory in `watch`)
 - `log_filter`: the failed-CI log-extraction filter (see below)
 
+### Ticket links
+
+The web UI shows a link chip for the ticket a PR points to, and highlights it (with a toast)
+once every PR in a backport group is merged, so you know when to update the ticket.
+
+GitHub issues work with no setup: issues GitHub links to the PR, `Fixes #N` / `Closes owner/repo#N`,
+issue URLs, and a bare `#N` under an "Issue reference" / "Related issue" heading.
+For any other tracker, add rules to `~/.ghelper.json` (top-level `issue_rules`, or
+`repos.<owner/repo>.issue_rules` to override per repo):
+
+```json
+"issue_rules": [
+  {
+    "name": "Jira (issue reference section)",
+    "pattern": "#+\\s*[Ii]ssue [Rr]eference\\s*\\n+\\s*(?:https://my-org\\.atlassian\\.net/browse/)?([A-Z][A-Z0-9]+-\\d+)",
+    "url": "https://my-org.atlassian.net/browse/{1}"
+  },
+  {
+    "name": "Jira (anywhere)",
+    "pattern": "(?:browse/|\\b)((?:FEAT|BUG)-\\d+)\\b",
+    "url": "https://my-org.atlassian.net/browse/{1}"
+  }
+]
+```
+
+- A rule is a regex (`re.MULTILINE`, run over the PR description with HTML comments removed) and an
+  optional `url` / `label` template: `{0}` whole match, `{1}`... capture groups, `{name}` named groups,
+  `{repo}` the PR's `owner/name`. Without `url`, the first capture group (or the whole match) must itself be a link.
+- Rules are tried in order and **the first rule that matches wins**, so put a section-scoped rule first and a
+  looser one after it as the fallback. Order: per-repo rules, global rules, GitHub's linked issues, built-in GitHub rules.
+- Only `http(s)` links are produced. Edits to the file apply on the next poll.
+- **Per repo:** rules under `repos.<owner/repo>.issue_rules` apply to that repo only. Edit them in the web UI
+  (repo **Config…** → **Ticket links**) or through `ghelper config export` / `import`, which carry them as
+  `issue_rules` next to the requirements and log filter (a bundle without the key leaves them untouched;
+  an empty list removes them). Global `issue_rules` are file-only and are not part of any repo's bundle.
+
 ### Per-repo log filter
 
 `ghelper logs`, the TUI logs pane, and the web UI all decide *which* failed job

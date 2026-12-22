@@ -25,7 +25,9 @@ import click
 from github import Github
 
 from ghelper.graphql import fetch_pr_snapshots
+from ghelper.issue_refs import Rule, extract_refs, rules_from_config
 from ghelper.cli import (
+    _CONFIG_PATH,
     _collect_assigned_pr_entries,
     _collect_failed_jobs,
     _collect_structured_entries,
@@ -38,6 +40,7 @@ from ghelper.cli import (
     _extract_log_lines,
     _read_cache_jsonl,
     _write_cache_jsonl,
+    _get_repo_issue_rules,
     _get_repo_log_filter,
     _job_logs_url,
     _log_filter_preview as _cli_log_filter_preview,
@@ -49,6 +52,7 @@ from ghelper.cli import (
     _pr_has_conflicts,
     _resolve_session_ref,
     _select_failed_jobs,
+    _set_repo_issue_rules,
     _set_repo_log_filter,
     _struct_to_log_filter,
     _request_device_code as _cli_request_device_code,
@@ -281,6 +285,7 @@ class JSONRPCServer:
         session_path: Path = Path.home() / ".ghelper-sessions.json",
         trackers_path: Path = Path.home() / ".ghelper-trackers.json",
         repo_configs_path: Path = Path.home() / ".ghelper-repo-configs.json",
+        user_config_path: Optional[Path] = None,
         mcp_enabled: bool = False,
         mcp_url: Optional[str] = None,
     ):
@@ -301,6 +306,8 @@ class JSONRPCServer:
         self.session_path = session_path
         self.trackers_path = trackers_path
         self.repo_configs_path = repo_configs_path
+        self.user_config_path = user_config_path or _CONFIG_PATH
+        self._user_config_cache: tuple[Any, dict] = (None, {})
         self.mcp_enabled = mcp_enabled
         self.mcp_url = mcp_url
         self._cache = self._load_cache()
@@ -342,6 +349,30 @@ class JSONRPCServer:
     def _record_event(self, msg: str) -> None:
         stamp = time.strftime("%H:%M:%S")
         self.events.append(f"[{stamp}] {msg}")
+
+    def _issue_rules_for(self, repo: str) -> list[Rule]:
+        """User ticket-link rules for *repo*; the config file is re-read only when it changes."""
+        try:
+            st = self.user_config_path.stat()
+        except OSError:
+            return []
+        stamp = (st.st_mtime_ns, st.st_size)
+        if self._user_config_cache[0] != stamp:
+            try:
+                data = json.loads(self.user_config_path.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+            self._user_config_cache = (stamp, data if isinstance(data, dict) else {})
+        return rules_from_config(self._user_config_cache[1], repo)
+
+    def _resolve_issue_refs(self, repo: str, body: str, pr: Any) -> list[dict[str, Any]]:
+        try:
+            return extract_refs(
+                body, repo, self._issue_rules_for(repo), getattr(pr, "closing_issues", None) or ()
+            )
+        except Exception:
+            logger.warning("issue ref extraction failed for %s", repo, exc_info=True)
+            return []
 
     def _effective_ignore_for(self, tracker: dict) -> set[str]:
         """Return the combined, lowercased ignore-jobs set for a tracker.
@@ -1009,6 +1040,7 @@ class JSONRPCServer:
             tracker["pr_type"] = str(meta.get("pr_type", "") or "")
             tracker["backport_target"] = backport_target
             tracker["backport_source_pr"] = int(meta.get("backport_source_pr", 0) or 0)
+            tracker["issue_refs"] = self._resolve_issue_refs(repo_name, body, pr)
 
             # Authoritative sync: each poll overwrites the entry with a freshly
             # computed CI verdict and a new ts, so the cache never goes stale for
@@ -1367,6 +1399,8 @@ class JSONRPCServer:
             # Repo-level config
             "repoConfigGet": self._repo_config_get,
             "repoConfigSet": self._repo_config_set,
+            "repoIssueRulesGet": self._repo_issue_rules_get,
+            "repoIssueRulesSet": self._repo_issue_rules_set,
             "repoLogFilterGet": self._repo_log_filter_get,
             "repoLogFilterSet": self._repo_log_filter_set,
             "repoLogFilterGetStructured": self._repo_log_filter_get_structured,
@@ -1863,6 +1897,27 @@ class JSONRPCServer:
             "backport_required_reviews": int(cfg.get("backport_required_reviews", 0) or 0),
             "backport_required_labels": list(cfg.get("backport_required_labels", [])),
         }
+
+    async def _repo_issue_rules_get(self, repo: str) -> dict[str, Any]:
+        """Return the ticket-link rules stored for *repo* (not the global ones)."""
+        repo = str(repo or "").strip()
+        return {"repo": repo, "rules": await asyncio.to_thread(_get_repo_issue_rules, repo)}
+
+    async def _repo_issue_rules_set(self, repo: str, rules: Any) -> dict[str, Any]:
+        """Validate and persist *repo*'s ticket-link rules, then re-resolve its trackers."""
+        repo = str(repo or "").strip()
+        if not repo:
+            raise JSONRPCError(self.INVALID_PARAMS, "repo is required")
+        try:
+            clean = await asyncio.to_thread(_set_repo_issue_rules, repo, rules)
+        except ValueError as exc:
+            raise JSONRPCError(self.INVALID_PARAMS, f"invalid ticket rules: {exc}")
+        with self._tracker_lock:
+            for tracker in self._trackers:
+                if _repo_config_key(tracker.get("repo", "")) == _repo_config_key(repo):
+                    self.force_refresh_sync(tracker.get("id"))
+        self._record_event(f"ticket rules updated for {repo}")
+        return {"repo": repo, "rules": clean}
 
     async def _repo_log_filter_get(self, repo: str) -> dict[str, Any]:
         """Return the raw failed-CI log-extraction DSL text for *repo*."""

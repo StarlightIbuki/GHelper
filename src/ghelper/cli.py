@@ -32,6 +32,8 @@ import click
 from github import Github, GithubException
 from github.WorkflowRun import WorkflowRun
 
+from ghelper.issue_refs import repo_entry_key, validate_rules
+
 try:
     _rich_console = importlib.import_module("rich.console")
     _rich_live = importlib.import_module("rich.live")
@@ -798,13 +800,43 @@ def _set_repo_requirements(repo: str, requirements: Any) -> None:
     _save_repo_configs_file(data)
 
 
+def _get_repo_issue_rules(repo: str) -> list[Any]:
+    """This repo's own ticket-link rules (``repos.<repo>.issue_rules`` in ~/.ghelper.json)."""
+    repos = _load_user_config().get("repos")
+    key = repo_entry_key(repos, str(repo or "").strip())
+    rules = repos[key].get("issue_rules") if key is not None and isinstance(repos[key], dict) else None
+    return rules if isinstance(rules, list) else []
+
+
+def _set_repo_issue_rules(repo: str, rules: Any) -> list[dict[str, str]]:
+    """Validate and persist this repo's ticket-link rules; an empty list removes them."""
+    repo = str(repo or "").strip()
+    clean = validate_rules(rules)
+    if not repo:
+        return clean
+    cfg = _load_user_config()
+    repos = cfg.setdefault("repos", {})
+    key = repo_entry_key(repos, repo) or repo
+    entry = repos.get(key)
+    if not isinstance(entry, dict):
+        entry = {}
+    if clean:
+        entry["issue_rules"] = clean
+    else:
+        entry.pop("issue_rules", None)
+    repos[key] = entry
+    _save_user_config(cfg)
+    return clean
+
+
 def _config_bundle(repo: str) -> dict[str, Any]:
-    """Full per-repo config (requirements + log filter) for export."""
+    """Full per-repo config (requirements + log filter + ticket rules) for export."""
     return {
         "ghelper_config_version": 1,
         "repo": str(repo or "").strip(),
         "requirements": _get_repo_requirements(repo),
         "log_filter": _get_repo_log_filter(repo),
+        "issue_rules": _get_repo_issue_rules(repo),
     }
 
 
@@ -812,6 +844,12 @@ def _apply_config_bundle(repo: str, bundle: Any) -> None:
     """Apply an exported config bundle to *repo* (validates the log filter)."""
     if not isinstance(bundle, dict):
         raise click.BadParameter("config bundle must be a JSON object")
+    issue_rules: Optional[list[dict[str, str]]] = None
+    if "issue_rules" in bundle:
+        try:
+            issue_rules = validate_rules(bundle.get("issue_rules"))
+        except ValueError as exc:
+            raise click.BadParameter(str(exc))
     if "requirements" in bundle:
         _set_repo_requirements(repo, bundle.get("requirements"))
     if "log_filter" in bundle:
@@ -820,6 +858,8 @@ def _apply_config_bundle(repo: str, bundle: Any) -> None:
             raise click.BadParameter("log_filter must be a string")
         _parse_log_filter(text)  # validate before persisting
         _set_repo_log_filter(repo, text)
+    if issue_rules is not None:
+        _set_repo_issue_rules(repo, issue_rules)
 
 
 def _target_repo(target: str, repo_opt: Optional[str]) -> Optional[str]:
@@ -2224,10 +2264,11 @@ def config_import_log_filter_cmd(repo_opt: str, source: Any) -> None:
 @config_group.command("export")
 @click.option("-R", "--repo", "repo_opt", required=True, metavar="OWNER/REPO", help="Repository to export the config for.")
 def config_export_cmd(repo_opt: str) -> None:
-    """Print the repo's full config (requirements + log filter) as JSON.
+    """Print the repo's full config (requirements + log filter + ticket rules) as JSON.
 
     \b
-    Includes the ignore/review/label requirements and the failed-CI log filter.
+    Includes the ignore/review/label requirements, the failed-CI log filter and
+    the repo's ticket-link rules (not the global ones).
     Pipe to a file to share or back up:
       ghelper config export -R owner/repo > config.json
     """

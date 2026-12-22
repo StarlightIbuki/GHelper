@@ -28,6 +28,7 @@ MAX_PARALLEL_REQUESTS = 4
 _PR_FIELDS = """
   number title body state merged mergedAt mergeable headRefName baseRefName headRefOid
   labels(first: 50) { nodes { name } }
+  closingIssuesReferences(first: 10) { nodes { number url title state repository { nameWithOwner } } }
   reviews(last: 100) { nodes { state author { login } } }
   commits(last: 1) { nodes { commit {
     checkSuites(first: 100, filterBy: {appId: %d}) { nodes {
@@ -106,6 +107,17 @@ def _build_snapshot(repo_data: dict[str, Any], repo_handle: Any) -> Optional[Sim
         for n in ((pr.get("labels") or {}).get("nodes") or [])
         if n
     ]
+    closing_issues = [
+        {
+            "number": n.get("number"),
+            "url": n.get("url") or "",
+            "title": n.get("title") or "",
+            "state": n.get("state") or "",
+            "repo": (n.get("repository") or {}).get("nameWithOwner") or "",
+        }
+        for n in ((pr.get("closingIssuesReferences") or {}).get("nodes") or [])
+        if n
+    ]
     return SimpleNamespace(
         number=int(pr["number"]),
         title=pr.get("title") or "",
@@ -121,6 +133,7 @@ def _build_snapshot(repo_data: dict[str, Any], repo_handle: Any) -> Optional[Sim
             repo=SimpleNamespace(full_name=repo_data.get("nameWithOwner") or ""),
         ),
         labels=labels,
+        closing_issues=closing_issues,
         runs=runs,
         get_reviews=lambda: reviews,
     )

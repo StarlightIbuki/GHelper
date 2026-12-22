@@ -346,6 +346,19 @@
             background: #fff0e0; color: #953800;
             font-size: 11px; font-weight: 600; white-space: nowrap;
         }
+        .ref-chip {
+            display: inline-flex; align-items: center; gap: 3px;
+            max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            padding: 1px 7px; border-radius: 10px;
+            background: #ddf4ff; color: #0550ae; border: 1px solid #b6e3ff;
+            font-size: 11px; font-weight: 600; text-decoration: none;
+        }
+        .ref-chip:hover { background: #c8e9ff; text-decoration: none; }
+        .ref-chip.ref-closed { background: #f6f8fa; color: var(--muted); border-color: var(--line); }
+        .ref-chip.ref-done { background: #dafbe1; color: #1a7f37; border-color: #4ac26b; }
+        .ref-more { font-size: 11px; color: var(--muted); }
+        .group-refs-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
+        .group-refs-hint { font-size: 11px; color: #1a7f37; font-weight: 600; }
         .branch-chip {
             display: inline-flex; align-items: center; gap: 4px;
             background: #fbefff; color: #8250df; border: 1px solid #d8b4fe;
@@ -514,6 +527,7 @@
                 <div class="cfg-tabs">
                     <button type="button" class="cfg-tab active" data-tab="requirements" onclick="cfgShowTab('requirements')">Requirements</button>
                     <button type="button" class="cfg-tab" data-tab="logfilter" onclick="cfgShowTab('logfilter')">Log filter</button>
+                    <button type="button" class="cfg-tab" data-tab="issues" onclick="cfgShowTab('issues')">Ticket links</button>
                     <button type="button" class="cfg-tab" data-tab="io" onclick="cfgShowTab('io')">Import / Export</button>
                 </div>
 
@@ -554,8 +568,21 @@
                     </details>
                 </div>
 
+                <div class="cfg-panel" data-panel="issues" style="display:none;flex-direction:column;gap:10px;">
+                    <label class="lf-label">Ticket rules for this repo <span class="lf-hint">(JSON list; first rule that matches wins)</span></label>
+                    <textarea id="repo-config-issue-rules" spellcheck="false" class="lf-input-mono" style="min-height:220px;white-space:pre;" placeholder='[
+  {
+    "name": "Jira",
+    "pattern": "\\b(PROJ-\\d+)\\b",
+    "url": "https://example.atlassian.net/browse/{1}"
+  }
+]'></textarea>
+                    <div id="repo-config-issue-msg" class="lf-msg"></div>
+                    <div class="lf-hint">These run before your global rules in ~/.ghelper.json (<code>issue_rules</code>) and before the built-in GitHub issue detection. Leave empty to use only those.</div>
+                </div>
+
                 <div class="cfg-panel" data-panel="io" style="display:none;flex-direction:column;gap:10px;">
-                    <label class="lf-label">Export config <span class="lf-hint">(requirements + log filter, as JSON)</span></label>
+                    <label class="lf-label">Export config <span class="lf-hint">(requirements + log filter + ticket rules, as JSON)</span></label>
                     <pre id="lf-export-text" class="lf-generated" style="max-height:200px;"></pre>
                     <div style="display:flex;gap:8px;">
                         <button type="button" class="secondary btn-sm" onclick="cfgCopyExport()">Copy</button>
@@ -759,6 +786,8 @@
             renderTrackersTree(trackerRows);
         });
 
+        const refsMergedState = new Map();
+
         function showToast(message, type = 'info', durationMs = 4000) {
             const container = document.getElementById('toast-container');
             const toast = document.createElement('div');
@@ -836,6 +865,51 @@
                     n.onclick = () => { window.focus(); if (t.target) window.open(t.target, '_blank'); };
                 } catch { /* Notification construction can fail on some platforms; toast already shown */ }
             }
+        }
+
+        // Ticket links (tracker.issue_refs). `done` marks "every PR is merged: go update the ticket".
+        function refChipsHtml(refs, done, max = 3) {
+            refs = Array.isArray(refs) ? refs : [];
+            if (!refs.length) return '';
+            const chip = r => {
+                const tip = [r.title, r.source, r.state].filter(Boolean).join(' · ') || r.url;
+                const cls = `ref-chip${done ? ' ref-done' : ''}${r.state === 'closed' ? ' ref-closed' : ''}`;
+                return `<a class="${cls}" href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tip)}">${escapeHtml(r.label)} ↗</a>`;
+            };
+            const more = refs.length > max
+                ? `<span class="ref-more" title="${escapeHtml(refs.slice(max).map(r => r.label).join(', '))}">+${refs.length - max}</span>` : '';
+            return refs.slice(0, max).map(chip).join('') + more;
+        }
+
+        function uniqueRefs(items) {
+            const seen = new Map();
+            items.forEach(t => (t.issue_refs || []).forEach(r => { if (!seen.has(r.url)) seen.set(r.url, r); }));
+            return [...seen.values()];
+        }
+
+        function allMerged(items) {
+            return items.length > 0 && items.every(t => classifyTrackerState(t) === 'merged');
+        }
+
+        // Every tracker sharing a group, ignoring the active status filter.
+        function groupMembers(repo, key) {
+            return trackerRows.filter(t => (t.repo || 'Unknown') === repo && trackerGroupKey(t) === key);
+        }
+
+        function checkGroupMerged() {
+            const groups = new Map();
+            trackerRows.forEach(t => {
+                const k = `${t.repo || 'Unknown'}::${trackerGroupKey(t)}`;
+                if (!groups.has(k)) groups.set(k, []);
+                groups.get(k).push(t);
+            });
+            groups.forEach((items, k) => {
+                const refs = uniqueRefs(items);
+                const merged = allMerged(items);
+                if (refsMergedState.get(k) === false && merged && refs.length)
+                    showToast(`All ${items.length} PR${items.length === 1 ? '' : 's'} merged — update ${refs.map(r => r.label).join(', ')}`, 'success', 12000);
+                refsMergedState.set(k, merged);
+            });
         }
 
         function checkStatusTransitions(trackers) {
@@ -1066,8 +1140,19 @@
             document.getElementById('lf-global-msg').className = 'lf-msg lf-msg-muted';
             document.getElementById('lf-import-text').value = '';
             document.getElementById('lf-import-msg').textContent = '';
+            issueRulesLoaded = false;
+            document.getElementById('repo-config-issue-rules').value = '';
+            document.getElementById('repo-config-issue-msg').textContent = '';
             cfgShowTab('requirements');
             repoConfigBackdropEl.hidden = false;
+
+            const irData = await sendRpc({ jsonrpc: '2.0', id: nextId++, method: 'repoIssueRulesGet', params: { repo } });
+            if (_repoConfigActiveRepo !== repo) return;
+            if (irData && irData.result) {
+                const rules = irData.result.rules || [];
+                document.getElementById('repo-config-issue-rules').value = rules.length ? JSON.stringify(rules, null, 2) : '';
+                issueRulesLoaded = true;
+            }
 
             // The log filter lives in ~/.ghelper.json (separate store).
             const lfData = await sendRpc({ jsonrpc: '2.0', id: nextId++, method: 'repoLogFilterGetStructured', params: { repo } });
@@ -1079,6 +1164,7 @@
         window.openRepoConfigModal = openRepoConfigModal;
 
         // ── Structured log-filter form ──────────────────────────────────────
+        let issueRulesLoaded = false;
         let lfState = { global: { pattern: '', before: 0, after: 0 }, jobs: [] };
         let lfJobNames = [];
         let lfPreviewTimer = null;
@@ -1234,15 +1320,31 @@
             document.getElementById('repo-config-bp-req-labels').value = (req.backport_required_labels || []).join('\n');
         }
 
+        // Parse the Ticket links textarea: {ok, rules} or {ok:false, error}. Empty = no rules.
+        function cfgReadIssueRules() {
+            const raw = (document.getElementById('repo-config-issue-rules')?.value ?? '').trim();
+            if (!raw) return { ok: true, rules: [] };
+            try {
+                const rules = JSON.parse(raw);
+                if (!Array.isArray(rules)) return { ok: false, error: 'expected a JSON list of rules' };
+                return { ok: true, rules };
+            } catch (e) {
+                return { ok: false, error: String(e.message || e) };
+            }
+        }
+
         // Full export bundle reflecting the current (possibly unsaved) form state.
         function cfgBuildBundle() {
             lfReadForm();
-            return {
+            const bundle = {
                 ghelper_config_version: 1,
                 repo: _repoConfigActiveRepo || '',
                 requirements: cfgReadRequirementsForm(),
                 log_filter: lfExportText(),
             };
+            const ir = cfgReadIssueRules();
+            if (ir.ok) bundle.issue_rules = ir.rules;
+            return bundle;
         }
 
         function cfgRefreshExport() {
@@ -1289,6 +1391,10 @@
                 dslText = raw;
             } else if (bundle && typeof bundle === 'object') {
                 if (bundle.requirements) cfgFillRequirementsForm(bundle.requirements);
+                if (Array.isArray(bundle.issue_rules)) {
+                    document.getElementById('repo-config-issue-rules').value = bundle.issue_rules.length ? JSON.stringify(bundle.issue_rules, null, 2) : '';
+                    issueRulesLoaded = true;
+                }
                 dslText = (typeof bundle.log_filter === 'string') ? bundle.log_filter : '';
             } else {
                 msg.textContent = 'Invalid: expected a JSON config object';
@@ -1958,7 +2064,7 @@
         trackerTreeEl.addEventListener('click', function(e) {
             // Group row expand/collapse — but not when clicking the checkbox or drag handle
             const row = e.target.closest('.group-row');
-            if (row && !e.target.closest('.group-row-check') && !e.target.closest('.drag-handle')) {
+            if (row && !e.target.closest('.group-row-check') && !e.target.closest('.drag-handle') && !e.target.closest('a')) {
                 const groupId = row.dataset.groupId;
                 if (groupId) toggleGroup(groupId);
             }
@@ -2295,6 +2401,8 @@
                 ? `<span class="conflict-chip" title="This PR has merge conflicts with its base branch">⚠ Merge conflicts</span>`
                 : '';
 
+            const refChips = opts.hideRefs ? '' : refChipsHtml(t.issue_refs, classifyTrackerState(t) === 'merged');
+
             return `
                 <div class="pr-card${isSelected ? ' pr-card-selected' : ''}" id="pr-card-${t.id}"${isDraggable ? ` data-tracker-ids="${t.id}"` : ''}>
                     <div class="pr-card-main">
@@ -2312,6 +2420,7 @@
                                 <span class="mono">#${t.pr_number || '?'}</span>
                                 ${backportChip}
                                 ${conflictChip}
+                                ${refChips}
                                 <span class="meta-sep">·</span>
                                 <span class="retry-indicator${isRetrying ? ' retry-active' : retriesExhausted ? ' retry-exhausted' : ''}" title="${t.attempts_used}/${t.attempts_total} retries used${isRetrying ? ' — rerun in progress' : ''} — click ✎ to edit">
                                     <span class="retry-indicator-count">${t.attempts_used}/${t.attempts_total} retries</span>
@@ -2409,6 +2518,7 @@
                 if (t.repo) t.repo = repoCanonical.get(t.repo.toLowerCase());
             });
             checkStatusTransitions(trackerRows);
+            checkGroupMerged();
             renderFilterBar();
 
             const filtering = statusFilter.size > 0 || backportOnly;
@@ -2480,6 +2590,8 @@
                                 .filter(Boolean))
                             ];
                             const groupType = (items.find(t => !t.is_backport && t.pr_type) || items.find(t => t.pr_type) || {}).pr_type || '';
+                            const groupRefs = uniqueRefs(items);
+                            const groupDone = allMerged(groupMembers(repo, group.key));
                             const groupAllSelected = items.length > 0 && items.every(t => selectedTrackers.has(t.id));
                             const groupTrackerIds = items.map(t => t.id).join(',');
                             return `
@@ -2497,6 +2609,7 @@
                                                     <div class="group-subtitle">${items.length} backport PRs</div>
                                                     ${groupProgressHtml(items)}
                                                     ${groupStatusPills(items)}
+                                                    ${groupRefs.length ? `<div class="group-refs-row">${refChipsHtml(groupRefs, groupDone, 5)}${groupDone ? '<span class="group-refs-hint">all merged — update ticket</span>' : ''}</div>` : ''}
                                                     ${branches.length > 0 ? `<div class="group-branches-row">${branches.map(b => `<span class="branch-chip">${escapeHtml(b)}</span>`).join('')}</div>` : ''}
                                                 </div>
                                             </div>
@@ -2504,7 +2617,7 @@
                                         <span class="group-caret">${isExpanded ? '▼' : '▶'}</span>
                                     </div>
                                     <div style="display:${isExpanded ? 'block' : 'none'};">
-                                        ${items.map(t => renderTrackerRow(t, { draggable: false })).join('')}
+                                        ${items.map(t => renderTrackerRow(t, { draggable: false, hideRefs: true })).join('')}
                                     </div>
                                 </div>
                             `;
@@ -2617,6 +2730,14 @@
         async function repoSaveIgnore() {
             const repo = _repoConfigActiveRepo;
             if (!repo) return;
+            const issueRules = cfgReadIssueRules();
+            if (!issueRules.ok) {
+                document.getElementById('repo-config-issue-msg').textContent = `Invalid ticket rules: ${issueRules.error}`;
+                document.getElementById('repo-config-issue-msg').className = 'lf-msg lf-msg-err';
+                showToast('Fix the ticket rules JSON before saving', 'error');
+                cfgShowTab('issues');
+                return;
+            }
             const ignoreJobs = (document.getElementById('repo-config-ignore')?.value ?? '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
             const requiredReviews = Math.max(0, parseInt(document.getElementById('repo-config-req-reviews')?.value ?? '0', 10) || 0);
             const requiredLabels = (document.getElementById('repo-config-req-labels')?.value ?? '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
@@ -2650,6 +2771,19 @@
                 showToast(lfResp.error.message || 'Invalid log filter', 'error');
                 cfgShowTab('logfilter');
                 return;
+            }
+            if (issueRulesLoaded) {
+                const irResp = await sendRpc({
+                    jsonrpc: '2.0', id: nextId++, method: 'repoIssueRulesSet',
+                    params: { repo, rules: issueRules.rules },
+                });
+                if (irResp && irResp.error) {
+                    document.getElementById('repo-config-issue-msg').textContent = irResp.error.message || 'Invalid ticket rules';
+                    document.getElementById('repo-config-issue-msg').className = 'lf-msg lf-msg-err';
+                    showToast(irResp.error.message || 'Invalid ticket rules', 'error');
+                    cfgShowTab('issues');
+                    return;
+                }
             }
             // A changed filter invalidates any excerpts already shown.
             logExcerptCache.clear();
