@@ -45,6 +45,7 @@ from ghelper.cli import (
 
 TRACKERS_PATH = Path.home() / ".ghelper-trackers.json"
 REPO_CONFIGS_PATH = Path.home() / ".ghelper-repo-configs.json"
+BACKPORTS_PATH = Path.home() / ".ghelper-backports.json"
 DEFAULT_LOG_DIR = Path.home() / ".ghelper-logs"
 
 DEFAULT_MAX_LINES = 60
@@ -222,6 +223,82 @@ def load_repo_configs(path: Path = REPO_CONFIGS_PATH) -> dict[str, Any]:
     except Exception:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def load_backport_groups(path: Path = BACKPORTS_PATH) -> list[dict[str, Any]]:
+    """Backport groups as `ghelper watch` stored them (no network)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    groups = data.get("groups") if isinstance(data, dict) else None
+    return [
+        g for g in (groups.values() if isinstance(groups, dict) else ())
+        if isinstance(g, dict) and isinstance(g.get("targets"), dict) and g.get("source_number")
+    ]
+
+
+def select_backport_groups(
+    groups: Iterable[dict[str, Any]],
+    refs: Optional[Iterable[tuple[str, int]]] = None,
+    *,
+    failing_only: bool = False,
+) -> list[dict[str, Any]]:
+    """Groups still open. *refs* (repo, number) keeps those whose source PR, or one of
+    whose backport PRs, is named; *failing_only* keeps those with a missing target."""
+    wanted = {(r.lower(), int(n)) for r, n in refs} if refs is not None else None
+    out = []
+    for g in groups:
+        if g.get("complete"):
+            continue
+        repo = str(g.get("repo") or "").lower()
+        if wanted is not None:
+            numbers = {int(g["source_number"])} | {int(t.get("pr_number") or 0) for t in g["targets"].values()}
+            if not any((repo, n) in wanted for n in numbers):
+                continue
+        if failing_only and not any(t.get("status") == "missing" for t in g["targets"].values()):
+            continue
+        out.append(g)
+    return out
+
+
+def format_backports(groups: Iterable[dict[str, Any]], now: Optional[float] = None) -> str:
+    """One line per open group that has targets to act on or wait for.
+
+    ``missing`` lines come first: the bot never created that PR (or was too slow), and
+    someone has to. ``waiting`` ones are inside their grace period.
+    """
+    now = time.time() if now is None else now
+    missing_lines: list[str] = []
+    waiting_lines: list[str] = []
+    n_missing = n_waiting = 0
+    for g in groups:
+        targets = g["targets"]
+        miss = {b: t for b, t in targets.items() if t.get("status") == "missing"}
+        wait = [b for b, t in targets.items() if t.get("status") == "waiting"]
+        head = f'{g["repo"]}#{g["source_number"]} "{_title(str(g.get("title") or ""))}"'
+        if miss:
+            n_missing += len(miss)
+            merged = float(g.get("merged_at") or 0)
+            parts = []
+            for b, t in miss.items():
+                why = str(t.get("reason") or "").strip() or (
+                    f"no PR {_age(now - merged)} after merge" if merged else "no PR found")
+                parts.append(f"{b} ({why})")
+            line = f"missing {head} → {', '.join(parts)}"
+            if wait:
+                line += f"; waiting: {', '.join(wait)}"
+            missing_lines.append(line)
+            n_waiting += len(wait)
+        elif wait:
+            n_waiting += len(wait)
+            waiting_lines.append(f"waiting {head} → {', '.join(wait)}")
+    if not missing_lines and not waiting_lines:
+        return ""
+    summary = ", ".join(
+        p for p in (f"{n_missing} not created" if n_missing else "", f"{n_waiting} waiting" if n_waiting else "") if p
+    )
+    return "\n".join([f"backports: {summary}", *missing_lines, *waiting_lines])
 
 
 def _ignored_names(t: dict[str, Any], repo_configs: dict[str, Any]) -> set[str]:

@@ -387,6 +387,27 @@
         .group-branches-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
         .group-caret { color: var(--muted); font-size: 12px; padding-top: 3px; flex-shrink: 0; }
 
+        /* ── Backport targets (rows with no tracked PR) ─────────── */
+        .group-shell.has-missing { border-left-color: #cf222e; }
+        .bp-target {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+            padding: 10px 20px 10px 42px; border-bottom: 1px solid var(--line); font-size: 13px;
+        }
+        .bp-target:last-child { border-bottom: none; }
+        .bp-target.bp-missing { background: #fff5f4; }
+        .bp-target.bp-dismissed { opacity: 0.55; }
+        .bp-target .bp-note { color: var(--muted); font-size: 12px; flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+        .bp-target button { font-size: 11px; padding: 2px 9px; }
+        .branch-chip.bp-missing   { background: #ffebe9; color: #cf222e; border-color: #ffcecb; font-weight: 700; }
+        .branch-chip.bp-waiting   { background: #f6f8fa; color: #57606a; border-color: #d0d7de; }
+        .branch-chip.bp-created   { background: #fff8c5; color: #9a6700; border-color: #eac54f; }
+        .branch-chip.bp-closed    { background: #f6f8fa; color: #57606a; border-color: #d0d7de; }
+        .branch-chip.bp-merged    { background: #fbefff; color: #8250df; border-color: #d8b4fe; }
+        .branch-chip.bp-dismissed { background: #f6f8fa; color: #8c959f; border-color: #d0d7de; text-decoration: line-through; }
+        .gp-missing { background: #cf222e; }
+        .group-progress .gp-t-missing { color: #cf222e; font-weight: 600; }
+        .bp-remove { font-size: 11px; padding: 0 6px; line-height: 18px; margin-right: 6px; }
+
         /* ── Assigned PRs wizard ─────────────────────────────────── */
         .assigned-summary { font-size: 13px; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .assigned-chip { background: #eaf5ff; color: #0550ae; border: 1px solid #b6e3ff; border-radius: 999px; padding: 3px 10px; font-size: 11px; font-weight: 600; }
@@ -699,6 +720,14 @@
             try { localStorage.setItem(BACKPORT_FILTER_LS_KEY, backportOnly ? '1' : '0'); }
             catch (e) { /* storage unavailable — non-fatal */ }
         }
+        // Missing-backports filter: only groups with a backport PR that was never created.
+        const MISSING_BP_FILTER_LS_KEY = 'ghelper.missingBackportOnly';
+        let missingBackportOnly = false;
+        try { missingBackportOnly = localStorage.getItem(MISSING_BP_FILTER_LS_KEY) === '1'; } catch (e) { /* ignore */ }
+        function persistMissingBackportFilter() {
+            try { localStorage.setItem(MISSING_BP_FILTER_LS_KEY, missingBackportOnly ? '1' : '0'); }
+            catch (e) { /* storage unavailable — non-fatal */ }
+        }
         // Every distinct PR state gets its own filter chip. Keys match
         // classifyTrackerState() output.
         const STATUS_FILTERS = [
@@ -745,19 +774,32 @@
                 ? `<button type="button" class="tf-chip status-merged${backportOnly ? ' active' : ''}" data-backport="1" title="Show only backport PRs">`
                     + `Backports only <span class="tf-count">${backportCount}</span></button><span class="tf-divider"></span>`
                 : '';
-            if (!chips.length && !shortcut && !backportChip) { trackerFilterEl.innerHTML = ''; return; }
-            const clear = (statusFilter.size || backportOnly)
+            const missingCount = backportGroups.reduce((n, g) => n + bpMissingCount(g), 0);
+            const missingChip = (missingCount > 0 || missingBackportOnly)
+                ? `<button type="button" class="tf-chip status-failed${missingBackportOnly ? ' active' : ''}" data-missing-bp="1" title="Show only backport groups with a PR that was never created">`
+                    + `Backports not created <span class="tf-count">${missingCount}</span></button>`
+                : '';
+            if (!chips.length && !shortcut && !backportChip && !missingChip) { trackerFilterEl.innerHTML = ''; return; }
+            const clear = (statusFilter.size || backportOnly || missingBackportOnly)
                 ? `<button type="button" class="tf-chip-clear" data-clear="1">Clear filter</button>`
                 : '';
-            trackerFilterEl.innerHTML = `<span class="tf-label">Filter:</span>${backportChip}${shortcut}${chips.join('')}${clear}`;
+            trackerFilterEl.innerHTML = `<span class="tf-label">Filter:</span>${missingChip}${backportChip}${shortcut}${chips.join('')}${clear}`;
         }
 
         trackerFilterEl?.addEventListener('click', function(e) {
             if (e.target.closest('[data-clear]')) {
                 statusFilter.clear();
                 backportOnly = false;
+                missingBackportOnly = false;
                 persistStatusFilter();
                 persistBackportFilter();
+                persistMissingBackportFilter();
+                renderTrackersTree(trackerRows);
+                return;
+            }
+            if (e.target.closest('[data-missing-bp]')) {
+                missingBackportOnly = !missingBackportOnly;
+                persistMissingBackportFilter();
                 renderTrackersTree(trackerRows);
                 return;
             }
@@ -899,9 +941,32 @@
             return trackerRows.filter(t => (t.repo || 'Unknown') === repo && trackerGroupKey(t) === key);
         }
 
+        function notifyGroupMerged(k, items, refs) {
+            const labels = refs.map(r => r.label).join(', ');
+            const n = items.length;
+            const body = `All ${n} PR${n === 1 ? '' : 's'} merged — update ${labels}`;
+            showToast(`🎉 ${body}`, 'success', 0);
+            desktopNotify('Backports merged: update ticket', `${items[0].pr_base_title || items[0].pr_title || k}\n${body}`, `gh-group-${k}`, refs[0].url, true);
+        }
+
         function checkGroupMerged() {
+            const claimed = new Set(backportGroups.flatMap(g => g.member_ids || []));
+            const byId = new Map(trackerRows.map(t => [t.id, t]));
+            // A backport group is done only when no target is still outstanding, not
+            // when the PRs we happen to track are all merged.
+            backportGroups.forEach(g => {
+                const items = (g.member_ids || []).map(id => byId.get(id)).filter(Boolean);
+                const k = `bp::${g.id}`;
+                const done = Boolean(g.complete) && Object.values(g.targets || {}).some(t => t.pr_state === 'merged');
+                const refs = uniqueRefs(items);
+                if (refsMergedState.get(k) === false && done && refs.length && items.some(t => t.notify !== false)) {
+                    notifyGroupMerged(k, items, refs);
+                }
+                refsMergedState.set(k, done);
+            });
             const groups = new Map();
             trackerRows.forEach(t => {
+                if (claimed.has(t.id)) return;
                 const k = `${t.repo || 'Unknown'}::${trackerGroupKey(t)}`;
                 if (!groups.has(k)) groups.set(k, []);
                 groups.get(k).push(t);
@@ -910,14 +975,192 @@
                 const refs = uniqueRefs(items);
                 const merged = allMerged(items);
                 if (refsMergedState.get(k) === false && merged && refs.length && items.some(t => t.notify !== false)) {
-                    const labels = refs.map(r => r.label).join(', ');
-                    const n = items.length;
-                    const body = `All ${n} PR${n === 1 ? '' : 's'} merged — update ${labels}`;
-                    showToast(`🎉 ${body}`, 'success', 0);
-                    desktopNotify('Backports merged: update ticket', `${items[0].pr_base_title || items[0].pr_title || k}\n${body}`, `gh-group-${k}`, refs[0].url, true);
+                    notifyGroupMerged(k, items, refs);
                 }
                 refsMergedState.set(k, merged);
             });
+        }
+
+        /* ── Backport groups ─────────────────────────────────────── */
+        function bpAgo(ts) {
+            const n = Number(ts || 0); if (!n) return '';
+            const d = Math.max(0, Math.floor(Date.now() / 1000 - n));
+            if (d < 60) return 'just now';
+            if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+            if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
+            return `${Math.floor(d / 86400)}d ago`;
+        }
+
+        function bpMissingCount(g) {
+            return Object.values(g.targets || {}).filter(t => t.status === 'missing').length;
+        }
+
+        // Display key of one target: missing | waiting | created | closed | merged | dismissed.
+        function bpTargetKey(target, tracker) {
+            if (target.status !== 'created') return target.status;
+            const s = tracker ? classifyTrackerState(tracker) : '';
+            if (s === 'merged' || target.pr_state === 'merged') return 'merged';
+            if (s === 'closed' || target.pr_state === 'closed') return 'closed';
+            return 'created';
+        }
+
+        const BP_RANK = { missing: 0, closed: 1, created: 2, waiting: 3, merged: 4, dismissed: 5 };
+
+        function bpEntries(g) {
+            const byId = new Map(trackerRows.map(t => [t.id, t]));
+            return Object.entries(g.targets || {}).map(([branch, target]) => {
+                const tracker = target.tracker_id ? byId.get(target.tracker_id) : null;
+                return { branch, target, tracker, key: bpTargetKey(target, tracker) };
+            }).sort((a, b) => (BP_RANK[a.key] - BP_RANK[b.key]) || a.branch.localeCompare(b.branch));
+        }
+
+        function bpGroupVisible(g, displayIds) {
+            if (missingBackportOnly) return bpMissingCount(g) > 0;
+            if (statusFilter.size === 0) return true;
+            return (g.member_ids || []).some(id => displayIds.has(id));
+        }
+
+        function renderBpTarget(g, e) {
+            const { branch, target, key } = e;
+            const chip = `<span class="branch-chip bp-${key}">${escapeHtml(branch)}</span>`;
+            const btn = (label, handler, extra = '') =>
+                `<button type="button" class="secondary" data-gid="${escapeHtml(g.id)}" data-branch="${escapeHtml(branch)}" data-url="${escapeHtml(target.pr_url || '')}" onclick="${handler}(this)" ${extra}>${label}</button>`;
+            const prLink = target.pr_url
+                ? `<a href="${escapeHtml(target.pr_url)}" target="_blank" rel="noopener noreferrer">#${Number(target.pr_number) || ''} ↗</a>` : '';
+            let pill = '', note = '', actions = '';
+            if (key === 'missing') {
+                pill = '<span class="pr-status-pill status-failed">Not created</span>';
+                note = ['no backport PR found' + (g.merged_at ? `, merged ${bpAgo(g.merged_at)}` : ''), target.reason]
+                    .filter(Boolean).map(escapeHtml).join(' · ');
+                actions = btn('Dismiss', 'bpDismiss');
+            } else if (key === 'waiting') {
+                pill = '<span class="pr-status-pill status-running">Waiting for bot</span>';
+                note = escapeHtml(target.label ? `from label “${target.label}”` : '');
+                actions = btn('Dismiss', 'bpDismiss');
+            } else if (key === 'dismissed') {
+                pill = '<span class="pr-status-pill status-closed">Dismissed</span>';
+            } else {
+                const cls = { merged: 'status-merged', closed: 'status-closed', created: 'status-running' }[key];
+                const label = { merged: 'Merged', closed: 'Closed', created: 'Open' }[key];
+                pill = `<span class="pr-status-pill ${cls}">${label}</span>`;
+                note = `${prLink} not tracked`;
+                if (key === 'created') actions = btn('Track', 'bpTrack');
+            }
+            return `<div class="bp-target bp-${key}">${chip}${pill}<span class="bp-note">${note}</span>${actions}</div>`;
+        }
+
+        function renderBackportGroup(g, repo, displayIds, validGroupIds) {
+            const entries = bpEntries(g);
+            const counts = {};
+            entries.forEach(e => { counts[e.key] = (counts[e.key] || 0) + 1; });
+            const active = entries.length - (counts.dismissed || 0);
+            const missing = counts.missing || 0;
+            const merged = counts.merged || 0;
+            const inflight = (counts.created || 0) + (counts.closed || 0);
+            const waiting = counts.waiting || 0;
+            const byId = new Map(trackerRows.map(t => [t.id, t]));
+            const source = byId.get(g.source_tracker_id);
+            const backportRows = entries.map(e => e.tracker).filter(Boolean);
+            const memberIds = g.member_ids || [];
+            const groupId = `bp::${repo}::${g.id}`;
+            validGroupIds.add(groupId);
+            const isExpanded = expandedBackportGroups.has(groupId);
+            const seg = (cls, n) => n > 0 ? `<span class="${cls}" style="width:${(n / active * 100).toFixed(2)}%"></span>` : '';
+            const parts = [`<b class="gp-t-merged">${merged}/${active} merged</b>`];
+            if (missing) parts.push(`<span class="gp-t-missing">${missing} not created</span>`);
+            if (inflight) parts.push(`${inflight} in progress`);
+            if (waiting) parts.push(`${waiting} waiting for bot`);
+            if (g.complete) parts.push('<span class="gp-t-ready">complete</span>');
+            const progress = active > 0
+                ? `<div class="group-progress"><span class="group-progress-bar">${seg('gp-merged', merged)}${seg('gp-ready', inflight)}${seg('gp-wait', waiting)}${seg('gp-missing', missing)}</span>${parts.join(' · ')}</div>`
+                : '';
+            const missingPill = missing
+                ? `<div class="group-status-pills"><span class="group-status-pill status-failed">${missing} not created</span></div>` : '';
+            const refs = uniqueRefs(source ? [source, ...backportRows] : backportRows);
+            const allDone = Boolean(g.complete) && merged > 0;
+            const allSelected = memberIds.length > 0 && memberIds.every(id => selectedTrackers.has(id));
+            const branchChips = entries.map(e => `<span class="branch-chip bp-${e.key}" title="${escapeHtml(e.key)}">${escapeHtml(e.branch)}</span>`).join('');
+            const sourceRow = source
+                ? (displayIds.has(source.id) ? renderTrackerRow(source, { draggable: false, hideRefs: true }) : '')
+                : `<div class="bp-target"><span class="type-chip type-other">source</span><span class="bp-note"><a href="${escapeHtml(g.source_url)}" target="_blank" rel="noopener noreferrer">#${Number(g.source_number)} ↗</a> merged ${escapeHtml(bpAgo(g.merged_at))} · not tracked</span>`
+                    + `<button type="button" class="secondary" data-url="${escapeHtml(g.source_url)}" onclick="bpTrack(this)">Track</button></div>`;
+            const showPlaceholders = statusFilter.size === 0;
+            const rows = entries.map(e => e.tracker
+                ? (displayIds.has(e.tracker.id) ? renderTrackerRow(e.tracker, { draggable: false, hideRefs: true }) : '')
+                : (showPlaceholders ? renderBpTarget(g, e) : '')).join('');
+            return `
+                <div class="group-shell is-backport${missing ? ' has-missing' : ''}">
+                    <div class="group-row" data-group-id="${escapeHtml(groupId)}">
+                        <span></span>
+                        <label class="group-row-check" title="Select all tracked PRs in this group">
+                            <input type="checkbox" class="group-select-cb" data-group-id="${escapeHtml(groupId)}" ${allSelected ? 'checked' : ''}${memberIds.length ? '' : ' disabled'}>
+                        </label>
+                        <div>
+                            <div class="group-head-left">
+                                <svg class="backport-icon" viewBox="0 0 16 16" width="15" height="15" style="fill:currentColor" aria-hidden="true"><path d="M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.492 2.492 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z"/></svg>
+                                <div>
+                                    <div class="group-title">${typeChip(g.pr_type)} ${escapeHtml(normalizeAggregateTitle(g.title) || g.title || `#${g.source_number}`)}</div>
+                                    <div class="group-subtitle"><a href="${escapeHtml(g.source_url)}" target="_blank" rel="noopener noreferrer">#${Number(g.source_number)}</a> merged ${escapeHtml(bpAgo(g.merged_at))} · ${entries.length} target branch${entries.length === 1 ? '' : 'es'}</div>
+                                    ${progress}
+                                    ${missingPill}
+                                    ${groupStatusPills(backportRows)}
+                                    ${refs.length ? `<div class="group-refs-row">${refChipsHtml(refs, allDone, 5)}${allDone ? '<span class="group-refs-hint">all merged — update ticket</span>' : ''}</div>` : ''}
+                                    <div class="group-branches-row">${branchChips}</div>
+                                </div>
+                            </div>
+                        </div>
+                        <span class="group-caret">
+                            <button type="button" class="secondary bp-remove" title="Remove this group (tracked PRs stay tracked)" data-gid="${escapeHtml(g.id)}" onclick="event.stopPropagation(); bpRemoveGroup(this)">✕</button>${isExpanded ? '▼' : '▶'}
+                        </span>
+                    </div>
+                    <div style="display:${isExpanded ? 'block' : 'none'};">${sourceRow}${rows}</div>
+                </div>`;
+        }
+
+        async function bpRpc(method, params, okMessage) {
+            const data = await sendRpc({ jsonrpc: '2.0', id: nextId++, method, params });
+            if (!data) showToast('Could not reach server', 'error');
+            else if (data.error) showToast(data.error.message || 'Request failed', 'error');
+            else if (okMessage) showToast(okMessage, 'success', 2500);
+            await refreshTrackersView();
+        }
+        window.bpDismiss = (el) => bpRpc('backportGroupDismiss', { group_id: el.dataset.gid, branch: el.dataset.branch }, 'Dismissed');
+        window.bpRemoveGroup = (el) => {
+            if (confirm('Remove this backport group? PRs you track stay tracked, and the group will not come back.')) {
+                return bpRpc('backportGroupRemove', { group_id: el.dataset.gid }, 'Group removed');
+            }
+        };
+        window.bpTrack = (el) => bpRpc('trackerAdd', { target: el.dataset.url }, 'Tracking');
+
+        // Alert once per browser for each target that turns up missing. The key carries
+        // missing_since, so a target that recovers and fails again alerts again.
+        const BP_ALERTED_LS_KEY = 'ghelper.bpAlerted';
+        const bpAlerted = (() => {
+            try { return new Set(JSON.parse(localStorage.getItem(BP_ALERTED_LS_KEY) || '[]')); }
+            catch (e) { return new Set(); }
+        })();
+
+        function checkBackportMissing() {
+            const byId = new Map(trackerRows.map(t => [t.id, t]));
+            const live = new Set();
+            const fresh = [];
+            backportGroups.forEach(g => Object.entries(g.targets || {}).forEach(([branch, t]) => {
+                if (t.status !== 'missing') return;
+                const key = `${g.id}|${branch}|${t.missing_since}`;
+                live.add(key);
+                if (bpAlerted.has(key)) return;
+                bpAlerted.add(key);
+                const src = byId.get(g.source_tracker_id);
+                if (!src || src.notify !== false) fresh.push({ g, branch, t });
+            }));
+            [...bpAlerted].forEach(k => { if (!live.has(k)) bpAlerted.delete(k); });
+            try { localStorage.setItem(BP_ALERTED_LS_KEY, JSON.stringify([...bpAlerted])); } catch (e) { /* non-fatal */ }
+            if (!fresh.length) return;
+            const lines = fresh.slice(0, 3).map(f => `${normalizeAggregateTitle(f.g.title) || '#' + f.g.source_number} → ${f.branch}`);
+            const more = fresh.length > 3 ? ` (+${fresh.length - 3} more)` : '';
+            const body = lines.join('; ') + more;
+            showToast(`⚠️ ${fresh.length === 1 ? 'Backport PR not created' : fresh.length + ' backport PRs not created'}: ${body}`, 'error', 0);
+            desktopNotify('Backport PR not created', body, 'gh-bp-missing', fresh[0].g.source_url, true);
         }
 
         function checkStatusTransitions(trackers) {
@@ -962,6 +1205,7 @@
         const normalizeAssignedUrl = normalizeUrl;
         
         let trackerRows = [];
+        let backportGroups = [];  // server-side backport groups, joined to trackers (see backports.annotate)
         let repoConfigs = {};  // lowercased repo -> { ignore_jobs: string[] }
 
         // The server keys repoConfigs by lowercased repo (GitHub repo names are
@@ -2197,6 +2441,13 @@
         /* ── End drag-and-drop ───────────────────────────────────── */
 
         window.toggleGroupSelection = function(groupId, checked) {
+            if (groupId.startsWith('bp::')) {
+                const g = backportGroups.find(x => `bp::${x.repo}::${x.id}` === groupId);
+                (g ? g.member_ids || [] : []).forEach(id => { if (checked) selectedTrackers.add(id); else selectedTrackers.delete(id); });
+                renderTrackersTree(trackerRows);
+                renderBulkBar();
+                return;
+            }
             // groupId is "repo::groupKey" — split on first "::" only
             const sep = groupId.indexOf('::');
             const repo = sep === -1 ? groupId : groupId.slice(0, sep);
@@ -2525,24 +2776,33 @@
             trackerRows.forEach(t => {
                 if (t.repo) t.repo = repoCanonical.get(t.repo.toLowerCase());
             });
+            backportGroups.forEach(g => { g.repo = repoCanonical.get(String(g.repo).toLowerCase()) || g.repo; });
             checkStatusTransitions(trackerRows);
             checkGroupMerged();
+            checkBackportMissing();
             renderFilterBar();
 
-            const filtering = statusFilter.size > 0 || backportOnly;
+            const filtering = statusFilter.size > 0 || backportOnly || missingBackportOnly;
             const displayRows = filteredTrackerRows();
+            const displayIds = new Set(displayRows.map(t => t.id));
+            const claimed = new Set(backportGroups.flatMap(g => g.member_ids || []));
+            const visibleBpGroups = backportGroups
+                .filter(g => bpGroupVisible(g, displayIds))
+                .sort((a, b) => (bpMissingCount(b) > 0) - (bpMissingCount(a) > 0) || Number(b.merged_at) - Number(a.merged_at));
+            const missingTotal = backportGroups.reduce((n, g) => n + bpMissingCount(g), 0);
 
-            trackerSummaryEl.textContent = !trackerRows.length
+            trackerSummaryEl.textContent = (!trackerRows.length && !backportGroups.length)
                 ? 'No trackers active.'
                 : (filtering
                     ? `${displayRows.length} of ${trackerRows.length} PRs shown • Auto-refreshing`
-                    : `${trackerRows.length} PRs tracked • Auto-refreshing`);
+                    : `${trackerRows.length} PRs tracked • Auto-refreshing`)
+                  + (missingTotal ? ` • ${missingTotal} backport PR${missingTotal === 1 ? '' : 's'} not created` : '');
 
-            if (!trackerRows.length) {
+            if (!trackerRows.length && !backportGroups.length) {
                 trackerTreeEl.innerHTML = `<div class="empty-state"><h3>No PRs tracked yet</h3><p>Add a PR to see its CI checks, reviews, and failed-job logs at a glance — with optional auto-rerun.</p></div>`;
                 return;
             }
-            if (!displayRows.length) {
+            if (!visibleBpGroups.length && (missingBackportOnly || !displayRows.length)) {
                 trackerTreeEl.innerHTML = `<div class="empty-state"><h3>No matching PRs</h3><p>No tracked PRs match the selected filter.</p></div>`;
                 return;
             }
@@ -2553,6 +2813,7 @@
                 if (!byRepo.has(repo)) byRepo.set(repo, []);
                 byRepo.get(repo).push(t);
             });
+            visibleBpGroups.forEach(g => { if (!byRepo.has(g.repo)) byRepo.set(g.repo, []); });
 
             const validGroupIds = new Set();
 
@@ -2572,9 +2833,10 @@
                             <button class="secondary" style="font-size:11px;padding:3px 9px;" data-repo="${escapeHtml(repo)}" onclick="openRepoConfigModal(this.dataset.repo)">Config…</button>
                         </span>
                     </div>
+                    ${visibleBpGroups.filter(g => g.repo === repo).map(g => renderBackportGroup(g, repo, displayIds, validGroupIds)).join('')}
                     ${(() => {
                         const grouped = new Map();
-                        list.forEach(t => {
+                        list.filter(t => !claimed.has(t.id) && !missingBackportOnly).forEach(t => {
                             const key = trackerGroupKey(t);
                             if (!grouped.has(key)) {
                                 const title = normalizeAggregateTitle(t.pr_base_title || t.pr_title || '') || (t.pr_title || t.target || 'Unknown PR');
@@ -3191,6 +3453,7 @@
             const data = await sendRpc({ jsonrpc: '2.0', id: nextId++, method: 'trackerList', params: {} });
             if (data && data.result) {
                 repoConfigs = data.result.repo_configs || {};
+                backportGroups = data.result.backport_groups || [];
                 renderTrackersTree(data.result.trackers);
                 if (!wizardBackdropEl.hidden) renderAssignedWizardState();
             }

@@ -78,6 +78,32 @@ Note the diff is purely client-side, against the already-polled `trackerList`
 payload — the server has no notion of "previous vs. new" status; `last_detail` is
 simply overwritten each tick.
 
+### Backport groups
+
+Unlike tracker groups in the UI (derived client-side from titles), a *backport group* is
+server state: one per merged source PR, persisted in `~/.ghelper-backports.json` by
+`BackportStore` ([`backport_store.py`](src/ghelper/backport_store.py)), so it exists even when
+no backport PR does. The rules (label → branches, matching a backport PR, the
+waiting/created/missing/dismissed state machine) are pure functions in
+[`backports.py`](src/ghelper/backports.py).
+
+- **Creation:** `_update_tracker` calls `_maybe_create_backport_group` for a merged, non-backport PR.
+  `_discover_backport_sources` (every 10 min, `auto_discover`) only adds trackers for merged labelled
+  PRs, so that is the single creation path.
+- **Polling:** `_backport_tick` (after each tracker tick, every 60s) batches one GraphQL query for all
+  incomplete groups (`fetch_backport_observations`: labels, label times, cross-referencing PRs,
+  target-branch existence, comments), folds it in with `backports.advance`, auto-tracks found PRs, and
+  records events. A source that fails to resolve is skipped, never read as "no backport PRs".
+- **Exposure:** `trackerList` returns `backport_groups`, each joined to its trackers by
+  `backports.annotate` (`source_tracker_id`, `member_ids`, per-target `tracker_id`), so the client never
+  works out membership. RPCs: `backportGroupDismiss`, `backportGroupRemove`, `backportGroupRefresh`.
+- **Web UI:** `renderBackportGroup` / `renderBpTarget` ([index.html](src/ghelper/web/pages/index.html)).
+  Trackers in `member_ids` are rendered inside their group and excluded from the title-based grouping
+  (`checkGroupMerged` does the same), so a PR is never shown or counted twice. `checkBackportMissing`
+  alerts once per `(group, branch, missing_since)`, remembered in `localStorage`. These functions are
+  unit-tested by running the real source under `jsc`/`node` (`tests/test_group_merged_notification.py`).
+- **Agents:** `agent.format_backports` backs the `backports:` section of `ghelper status` and `pr_status`.
+
 ## 4. Desktop/toast notifications
 
 Implemented (client-side only, no server involvement beyond persisting the per-PR
@@ -131,6 +157,8 @@ registered at the bottom of `cli.py`.
 | File | Role |
 |---|---|
 | [`src/ghelper/server.py`](src/ghelper/server.py) | aiohttp app, `JSONRPCServer`, background tracker poller, RPC handlers |
+| [`src/ghelper/backports.py`](src/ghelper/backports.py) | Backport groups, pure logic: config, label rules, matching, state machine |
+| [`src/ghelper/backport_store.py`](src/ghelper/backport_store.py) | Persistence for backport groups; remembers removed ones |
 | [`src/ghelper/graphql.py`](src/ghelper/graphql.py) | Batched GraphQL fetch of PR metadata + workflow runs for all due trackers (one request per ~10 PRs); `_update_tracker` falls back to REST for anything it can't resolve |
 | [`src/ghelper/cli.py`](src/ghelper/cli.py) | `_pick_pr_status` and other CLI/shared PR-status logic |
 | [`src/ghelper/agent.py`](src/ghelper/agent.py) | Compact status / failure-excerpt views shared by the MCP server and `status`/`failures` |

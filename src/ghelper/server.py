@@ -6,6 +6,7 @@ Allows JS scripts to push status updates and query cached data.
 import asyncio
 import copy
 import inspect
+import itertools
 import json
 import logging
 import os
@@ -24,7 +25,9 @@ from aiohttp import web
 import click
 from github import Github
 
-from ghelper.graphql import fetch_pr_snapshots
+from ghelper import backports as bp
+from ghelper.backport_store import BackportStore
+from ghelper.graphql import fetch_backport_observations, fetch_pr_snapshots
 from ghelper.issue_refs import Rule, extract_refs, rules_from_config
 from ghelper.cli import (
     _CONFIG_PATH,
@@ -37,6 +40,7 @@ from ghelper.cli import (
     _decode_log_archive,
     _download_binary,
     _evict_pr_cache_fifo,
+    _extract_pr_type,
     _extract_log_lines,
     _read_cache_jsonl,
     _write_cache_jsonl,
@@ -67,6 +71,9 @@ from ghelper.cli import (
 logger = logging.getLogger(__name__)
 
 _TRACKER_UPDATE_CONCURRENCY = 8
+_BACKPORT_POLL_SECONDS = 60
+_BACKPORT_SWEEP_SECONDS = 600
+_BACKPORT_SEARCH_RETRY_SECONDS = 600
 
 
 def _detail_from_cached_jobs(jobs: list[dict], ignored: set[str]) -> str:
@@ -286,6 +293,7 @@ class JSONRPCServer:
         trackers_path: Path = Path.home() / ".ghelper-trackers.json",
         repo_configs_path: Path = Path.home() / ".ghelper-repo-configs.json",
         user_config_path: Optional[Path] = None,
+        backports_path: Optional[Path] = None,
         mcp_enabled: bool = False,
         mcp_url: Optional[str] = None,
     ):
@@ -333,6 +341,14 @@ class JSONRPCServer:
         self._trackers = self._load_trackers()
         self._repo_configs: dict[str, dict] = self._load_repo_configs()
         self._rehydrate_trackers_from_cache()
+        if backports_path is None:
+            name = trackers_path.name
+            backports_path = trackers_path.with_name(
+                name.replace("trackers", "backports") if "trackers" in name else name + ".backports"
+            )
+        self.backports = BackportStore(backports_path, self._backport_settings_for)
+        self._backport_next_poll = 0.0
+        self._backport_next_sweep = 0.0
         self._tracker_task: Optional[asyncio.Task[Any]] = None
         # Activity log shared by polling loop, sync wrappers, and TUI.
         self.events: deque[str] = deque(maxlen=5000)
@@ -350,12 +366,12 @@ class JSONRPCServer:
         stamp = time.strftime("%H:%M:%S")
         self.events.append(f"[{stamp}] {msg}")
 
-    def _issue_rules_for(self, repo: str) -> list[Rule]:
-        """User ticket-link rules for *repo*; the config file is re-read only when it changes."""
+    def _user_config(self) -> dict:
+        """~/.ghelper.json as a dict; re-read only when the file changes."""
         try:
             st = self.user_config_path.stat()
         except OSError:
-            return []
+            return {}
         stamp = (st.st_mtime_ns, st.st_size)
         if self._user_config_cache[0] != stamp:
             try:
@@ -363,7 +379,14 @@ class JSONRPCServer:
             except Exception:
                 data = {}
             self._user_config_cache = (stamp, data if isinstance(data, dict) else {})
-        return rules_from_config(self._user_config_cache[1], repo)
+        return self._user_config_cache[1]
+
+    def _issue_rules_for(self, repo: str) -> list[Rule]:
+        """User ticket-link rules for *repo*."""
+        return rules_from_config(self._user_config(), repo)
+
+    def _backport_settings_for(self, repo: str) -> bp.Settings:
+        return bp.settings_from_config(self._user_config(), repo)
 
     def _resolve_issue_refs(self, repo: str, body: str, pr: Any) -> list[dict[str, Any]]:
         try:
@@ -885,6 +908,12 @@ class JSONRPCServer:
                 raise
             except Exception:
                 logger.exception("Tracker loop tick failed; continuing")
+            try:
+                await self._backport_tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Backport tick failed; continuing")
             await asyncio.sleep(3)
 
     async def _tracker_tick(self) -> None:
@@ -1130,6 +1159,7 @@ class JSONRPCServer:
             conflicts = _pr_has_conflicts(pr)
             if conflicts is not None:
                 tracker["has_conflicts"] = conflicts
+            self._maybe_create_backport_group(tracker, pr, repo_name, pr_number, is_backport)
             repo_cfg = self._repo_configs.get(_repo_config_key(repo_name), {})
             req_reviews_key = "backport_required_reviews" if is_backport else "required_reviews"
             req_reviews = int(repo_cfg.get(req_reviews_key, 0) or 0)
@@ -1396,6 +1426,9 @@ class JSONRPCServer:
             "trackerUpdate": self._tracker_update,
             "trackerRefresh": self._tracker_refresh,
             "trackerReorder": self._tracker_reorder,
+            "backportGroupDismiss": self._backport_group_dismiss,
+            "backportGroupRemove": self._backport_group_remove,
+            "backportGroupRefresh": self._backport_group_refresh,
             # Repo-level config
             "repoConfigGet": self._repo_config_get,
             "repoConfigSet": self._repo_config_set,
@@ -1597,13 +1630,192 @@ class JSONRPCServer:
                 "trackerUpdateBranch",
                 "trackerRefresh",
                 "trackerReorder",
+                "backportGroupDismiss",
+                "backportGroupRemove",
+                "backportGroupRefresh",
             ]
         }
 
     async def _tracker_list(self) -> dict[str, Any]:
         with self._tracker_lock:
             items = [dict(item) for item in self._trackers]
-        return {"trackers": items, "repo_configs": dict(self._repo_configs)}
+        return {
+            "trackers": items,
+            "repo_configs": dict(self._repo_configs),
+            "backport_groups": bp.annotate(self.backports.snapshot(), items),
+        }
+
+    async def _backport_group_dismiss(self, group_id: str, branch: str) -> dict[str, Any]:
+        if not self.backports.dismiss(str(group_id), str(branch)):
+            raise JSONRPCError(self.INVALID_PARAMS, "no such open target")
+        return {"ok": True}
+
+    async def _backport_group_remove(self, group_id: str) -> dict[str, Any]:
+        if not self.backports.remove(str(group_id)):
+            raise JSONRPCError(self.INVALID_PARAMS, "no such group")
+        return {"ok": True}
+
+    async def _backport_group_refresh(self) -> dict[str, Any]:
+        self._backport_next_poll = 0.0
+        return {"ok": True}
+
+    # ------------------------------------------------------------------
+    # Backport groups (see ghelper.backports)
+    # ------------------------------------------------------------------
+
+    def _maybe_create_backport_group(
+        self, tracker: dict[str, Any], pr: Any, repo_name: str, pr_number: int, is_backport: bool
+    ) -> None:
+        """A merged, labelled source PR gets its group, even before any backport PR exists."""
+        if is_backport or not getattr(pr, "merged", False):
+            return
+        try:
+            group = self.backports.ensure_group(
+                repo_name,
+                pr_number,
+                url=str(tracker.get("target", "")),
+                title=str(tracker.get("pr_base_title") or tracker.get("pr_title") or ""),
+                pr_type=str(tracker.get("pr_type", "")),
+                labels=list(tracker.get("labels") or []),
+                merged_at=bp.parse_iso(getattr(pr, "merged_at", None)),
+            )
+        except Exception:
+            logger.warning("backport group creation failed for %s#%s", repo_name, pr_number, exc_info=True)
+            return
+        if group:
+            self._backport_next_poll = 0.0
+            self._record_event(
+                "backport group %s: targets %s" % (group["id"], ", ".join(group["targets"]))
+            )
+
+    async def _backport_tick(self) -> None:
+        now = time.time()
+        if not self._gh or not self.token:
+            return
+        if now >= self._backport_next_sweep:
+            self._backport_next_sweep = now + _BACKPORT_SWEEP_SECONDS
+            await asyncio.to_thread(self._discover_backport_sources)
+        if now >= self._backport_next_poll:
+            self._backport_next_poll = now + _BACKPORT_POLL_SECONDS
+            await self._poll_backport_groups()
+
+    def _discover_backport_sources(self) -> int:
+        """Track newly merged PRs of yours that carry a backport label (``auto_discover``).
+
+        Only tracks them; the group is created by the normal tracker poll, so there is a
+        single creation path. Returns how many trackers were added.
+        """
+        if not self._gh:
+            return 0
+        config = self._user_config()
+        repos: dict[str, str] = {}
+        with self._tracker_lock:
+            names = [str(t.get("repo") or "") for t in self._trackers]
+        names += list(config.get("repos") or {}) if isinstance(config.get("repos"), dict) else []
+        for name in names:
+            if name and "/" in name:
+                repos.setdefault(name.lower(), name)
+        added = 0
+        for repo in sorted(repos.values(), key=str.lower):
+            settings = self._backport_settings_for(repo)
+            if not settings.auto_discover:
+                continue
+            try:
+                issues = list(itertools.islice(
+                    self._gh.search_issues(bp.discover_search_query(repo, settings), sort="updated", order="desc"), 50
+                ))
+            except Exception as exc:
+                logger.warning("backport discovery in %s failed: %s", repo, exc)
+                continue
+            for issue in issues:
+                number = int(getattr(issue, "number", 0) or 0)
+                title = str(getattr(issue, "title", "") or "")
+                labels = [str(getattr(lbl, "name", "") or "") for lbl in (getattr(issue, "labels", None) or [])]
+                if not number or self.backports.known(repo, number):
+                    continue
+                if not bp.sweep_candidate(title, labels, _extract_pr_type(title), settings):
+                    continue
+                url = _normalize_target_url(str(getattr(issue, "html_url", "") or ""))
+                if not _PR_URL_RE.search(url):
+                    continue
+                with self._tracker_lock:
+                    if any(_normalize_target_url(str(t.get("target", ""))) == url for t in self._trackers):
+                        continue
+                self.submit_tracker_sync(url)
+                added += 1
+                self._record_event("backport discovery: tracking %s#%d" % (repo, number))
+        return added
+
+    def _search_backport_candidates(
+        self, group: dict[str, Any], branch: str, settings: bp.Settings
+    ) -> list[dict[str, Any]]:
+        """Search fallback (``find_query``) for bots that never mention the source number."""
+        query = settings.find_query.replace("{n}", str(group["source_number"])).replace("{branch}", branch)
+        if "repo:" not in query:
+            query = "repo:%s is:pr %s" % (group["repo"], query)
+        out: list[dict[str, Any]] = []
+        for issue in itertools.islice(self._gh.search_issues(query), 5):
+            number = int(getattr(issue, "number", 0) or 0)
+            if not number or number == group["source_number"]:
+                continue
+            merged = getattr(getattr(issue, "pull_request", None), "merged_at", None)
+            out.append({
+                "number": number,
+                "url": str(getattr(issue, "html_url", "") or ""),
+                "state": "merged" if merged else str(getattr(issue, "state", "") or "open").lower(),
+                "base": branch,
+                "trusted": True,
+            })
+        return out
+
+    def _backport_search_fallback(self, group: dict[str, Any], obs: dict[str, Any], settings: bp.Settings) -> None:
+        now = time.time()
+        due = [
+            b for b in bp.overdue_targets(group, settings, now)
+            if bp.find_backport_pr(obs.get("candidates"), group["source_number"], b) is None
+            and now - float(group["targets"][b].get("searched_at") or 0) >= _BACKPORT_SEARCH_RETRY_SECONDS
+        ]
+        for branch in due:
+            try:
+                obs.setdefault("candidates", []).extend(self._search_backport_candidates(group, branch, settings))
+            except Exception as exc:
+                logger.warning("backport search for %s %s failed: %s", group["id"], branch, exc)
+        if due:
+            self.backports.mark_searched(group["id"], due, now)
+
+    async def _poll_backport_groups(self) -> None:
+        groups = self.backports.pending()
+        if not groups or not self.token:
+            return
+        wanted = {
+            (g["repo"], g["source_number"]): [
+                b for b, t in g["targets"].items() if t["status"] not in (bp.CREATED, bp.DISMISSED)
+            ]
+            for g in groups
+        }
+        observed = await asyncio.to_thread(fetch_backport_observations, self.token, wanted)
+        for group in groups:
+            obs = observed.get((group["repo"].lower(), group["source_number"]))
+            if obs is None:
+                continue  # unresolved is not "no backport PRs": leave the group as it was
+            settings = self._backport_settings_for(group["repo"])
+            if settings.find_query:
+                await asyncio.to_thread(self._backport_search_fallback, group, obs, settings)
+            self._handle_backport_events(group, self.backports.apply(group["id"], obs), settings)
+
+    def _handle_backport_events(self, group: dict[str, Any], events: list[dict[str, Any]], settings: bp.Settings) -> None:
+        for ev in events:
+            self._record_event(
+                "backport %s %s %s%s" % (
+                    group["id"], ev["type"], ev.get("branch", ""),
+                    " (%s)" % ev["reason"] if ev.get("reason") else "",
+                )
+            )
+            if ev["type"] in ("created", "recovered") and settings.auto_track and ev.get("pr_url"):
+                try:
+                    self.submit_tracker_sync(ev["pr_url"])
+                except ValueError:
+                    pass
 
     async def _tracker_reorder(self, ordered_ids: list[int]) -> dict[str, Any]:
         ids = [int(x) for x in ordered_ids if isinstance(x, (int, float)) or (isinstance(x, str) and x.lstrip('-').isdigit())]

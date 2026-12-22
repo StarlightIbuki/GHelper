@@ -358,6 +358,62 @@ For any other tracker, add rules to `~/.ghelper.json` (top-level `issue_rules`, 
   `issue_rules` next to the requirements and log filter (a bundle without the key leaves them untouched;
   an empty list removes them). Global `issue_rules` are file-only and are not part of any repo's bundle.
 
+### Backport tracking
+
+A merged PR whose labels ask for backports gets a **backport group** that exists from the
+moment of merge, with one target per branch, whether or not any backport PR has been
+created. A target is `waiting` (inside the grace period), `created` (a backport PR was
+found, and it is tracked like any other PR), `missing` (nothing was created in time) or
+`dismissed`. The group is complete once every target is merged or dismissed.
+
+Nothing is specific to one bot or repo. Configure it under `backport` in `~/.ghelper.json`,
+globally or per repo (`repos.<owner/repo>.backport`; a per-repo key overrides the global one):
+
+```json
+"backport": {
+  "label_rules": [{ "pattern": "^backport (.+)$", "branch": "{1}" }],
+  "types": ["fix"],
+  "grace_minutes": 10,
+  "lookback_days": 30,
+  "failure_comment": "(?i)(conflict|failed)",
+  "find_query": "base:{branch} head:bot/{n}",
+  "auto_track": true,
+  "auto_discover": false,
+  "discover_query": "author:@me"
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `label_rules` | `^backport (.+)$` → `{1}` | Label regex (case-insensitive) and branch template (`{1}`, `{name}`). Every label is tried against every rule. The first layer (repo, then global) that has a valid rule wins; layers are not merged |
+| `types` | any | Only PRs of these conventional-commit types get a group |
+| `grace_minutes` | `10` | How long after merge (or after the label was added) to wait before a target is `missing` |
+| `lookback_days` | `30` | A PR merged longer ago than this is never given a group, so adopting an old tracker raises no alerts |
+| `failure_comment` | — | Regex; a comment on the source PR that matches it and names the branch becomes the reason shown for a `missing` target. A target branch that does not exist is always reported as such |
+| `find_query` | — | For bots that never mention the source PR number: a search query (`{n}` source number, `{branch}` target) run only for targets past their grace period, at most every 10 minutes each. Its results are trusted as the backport |
+| `auto_track` | `true` | Track a backport PR as soon as it is found |
+| `auto_discover` | `false` | Every 10 minutes, search the repo for your recently merged PRs that carry a backport label and track them, so their groups appear on their own. Applies to repos you have `repos.<repo>` config or trackers for |
+| `discover_query` | `author:@me` | Extra search terms for that sweep, appended to `repo:<repo> is:pr is:merged merged:>=<lookback date>`. Backport PRs themselves are skipped |
+
+**Where it shows up**
+
+- **Web UI:** each group is a card that exists even with no backport PR yet. Targets with no tracked
+  PR are rows of their own (`Not created`, `Waiting for bot`, or the untracked PR with a **Track**
+  button); **Dismiss** removes a target you handled by hand and **✕** removes the group. A group with
+  a missing target is red, sorts first, and is counted in the **Backports not created** filter chip. A
+  sticky toast (and a desktop notification, if enabled) fires once per browser when a target turns up
+  missing. The "all merged — update ticket" toast waits until no target is outstanding.
+- **`ghelper status` and the MCP `pr_status`:** a `backports:` section after the PRs, e.g.
+  `missing Kong/kong#15030 "chore(ci): …" → release/3.9.x (bot: Backport failed for …); waiting: release/3.8.x`.
+  Reads `~/.ghelper-backports.json`; `--failing` keeps only groups with a missing target, and `--json`
+  includes the groups under `backports`.
+- **Event log (TUI):** `backport <group> missing|created|recovered|complete <branch>` lines.
+
+A backport PR is recognised by its base branch equalling the target and its title, body or
+head branch pointing at the source PR (`#123`), which covers Mergify, backport-action and most
+home-grown bots. State is kept in `~/.ghelper-backports.json`; removing a group (RPC
+`backportGroupRemove`) is remembered, so it is not recreated.
+
 ### Per-repo log filter
 
 `ghelper logs`, the TUI logs pane, and the web UI all decide *which* failed job

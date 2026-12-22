@@ -63,11 +63,20 @@ def create_mcp_server(
         listed = await server._tracker_list()
         return listed.get("trackers") or [], listed.get("repo_configs") or {}
 
+    async def _backports(got: "agent.Collected", refs: Optional[list[str]], failing_only: bool) -> str:
+        listed = await server._tracker_list()
+        groups = agent.select_backport_groups(
+            listed.get("backport_groups") or [],
+            [(s.repo, s.number) for s in got.statuses] if refs else None,
+            failing_only=failing_only,
+        )
+        return agent.format_backports(groups)
+
     @mcp.tool(annotations=READ_ONLY)
     async def pr_status(
         refs: Optional[list[str]] = None, failing_only: bool = False, live: bool = False
     ) -> str:
-        """CI status and merge conflicts of PRs, folded to a few lines. No refs = every tracked PR. live=true asks GitHub now (untracked PRs are always live)."""
+        """CI status and merge conflicts of PRs, folded to a few lines, plus backports not yet created. No refs = every tracked PR. live=true asks GitHub now (untracked PRs are always live)."""
         trackers, configs = await _state()
         got = await asyncio.to_thread(
             agent.collect_statuses,
@@ -78,7 +87,8 @@ def create_mcp_server(
             repo_configs=configs,
         )
         parts = [agent.format_status(got.statuses, failing_only=failing_only)] if got.statuses else []
-        return "\n".join(parts + got.notes) or "no PRs"
+        parts.append(await _backports(got, refs, failing_only))
+        return "\n".join([p for p in parts if p] + got.notes) or "no PRs"
 
     @mcp.tool(annotations=READ_ONLY)
     async def pr_failures(

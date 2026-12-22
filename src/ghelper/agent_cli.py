@@ -60,7 +60,9 @@ def status_cmd(
     PR is owner/repo#N, a PR URL, or a bare number (see -R). With no PR, every
     tracked PR: failing and pending ones one per line, the rest folded into
     counts. A PR that conflicts with its base is always listed on its own line,
-    marked [merge conflicts]. Reads local tracker data unless --live; no progress output.
+    marked [merge conflicts]. Backport groups follow: PRs a merged change still
+    has to reach, with the branches whose backport PR was never created. Reads
+    local tracker data unless --live; no progress output.
     """
     from ghelper import agent
 
@@ -72,12 +74,24 @@ def status_cmd(
         live=live,
         repo_configs=agent.load_repo_configs(),
     )
+    groups = agent.select_backport_groups(
+        agent.load_backport_groups(),
+        [(s.repo, s.number) for s in got.statuses] if refs else None,
+        failing_only=failing_only,
+    )
     if as_json:
         shown = [s for s in got.statuses if not failing_only or s.word == "failed"]
-        click.echo(json.dumps({"prs": [{**_to_dict(s), "word": s.word} for s in shown], "notes": got.notes}))
+        click.echo(json.dumps({
+            "prs": [{**_to_dict(s), "word": s.word} for s in shown],
+            "backports": groups,
+            "notes": got.notes,
+        }))
         return
     if got.statuses:
         click.echo(agent.format_status(got.statuses, failing_only=failing_only, expand_all=expand_all))
+    backports = agent.format_backports(groups)
+    if backports:
+        click.echo(backports)
     for note in got.notes:
         click.echo(note)
 

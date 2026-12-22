@@ -7,6 +7,7 @@ rest of the poll logic is unchanged.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -195,6 +196,127 @@ def fetch_pr_snapshots(
             return {}
 
     out: Snapshots = {}
+    with ThreadPoolExecutor(min(len(chunks), MAX_PARALLEL_REQUESTS)) as ex:
+        for part in ex.map(_run, chunks):
+            out.update(part)
+    return out
+
+
+# --- backport observations ---------------------------------------------------
+
+BACKPORT_CHUNK_SIZE = 5
+
+_BACKPORT_PR_FIELDS = """
+  labels(first: 50) { nodes { name } }
+  labeled: timelineItems(first: 100, itemTypes: [LABELED_EVENT]) { nodes {
+    ... on LabeledEvent { createdAt label { name } } } }
+  xrefs: timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { nodes {
+    ... on CrossReferencedEvent { source { ... on PullRequest {
+      number url state merged baseRefName headRefName title body repository { nameWithOwner }
+    } } } } }
+  comments(last: 30) { nodes { body } }
+"""
+
+BranchRequests = dict[tuple[str, int], list[str]]
+
+
+def parse_backport_observation(repo_data: dict[str, Any], branches: list[str]) -> Optional[dict[str, Any]]:
+    """Shape one source PR's GraphQL payload as a ``backports.advance`` observation.
+
+    None when the PR did not resolve, so the caller leaves the group alone instead
+    of mistaking an empty answer for "no backport PRs exist".
+    """
+    from ghelper.backports import parse_iso
+
+    pr = (repo_data or {}).get("pullRequest")
+    if not pr:
+        return None
+    repo = str(repo_data.get("nameWithOwner") or "").lower()
+    labeled_at: dict[str, float] = {}
+    for ev in ((pr.get("labeled") or {}).get("nodes")) or []:
+        name = ((ev or {}).get("label") or {}).get("name")
+        if name:
+            labeled_at[name] = max(labeled_at.get(name, 0.0), parse_iso(ev.get("createdAt")))
+    candidates: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for ev in ((pr.get("xrefs") or {}).get("nodes")) or []:
+        src = (ev or {}).get("source") or {}
+        number = src.get("number")
+        if not number or number in seen:
+            continue
+        if str((src.get("repository") or {}).get("nameWithOwner") or "").lower() != repo:
+            continue
+        seen.add(number)
+        candidates.append({
+            "number": int(number),
+            "url": src.get("url") or "",
+            "state": "merged" if src.get("merged") else str(src.get("state") or "").lower(),
+            "base": src.get("baseRefName") or "",
+            "head": src.get("headRefName") or "",
+            "title": src.get("title") or "",
+            "body": src.get("body") or "",
+        })
+    return {
+        "labels": [n["name"] for n in ((pr.get("labels") or {}).get("nodes")) or [] if n and n.get("name")],
+        "labeled_at": labeled_at,
+        "candidates": candidates,
+        "branches": {b: bool((repo_data.get("branch%d" % i) or None)) for i, b in enumerate(branches)},
+        "comments": [c.get("body") or "" for c in ((pr.get("comments") or {}).get("nodes")) or [] if c],
+    }
+
+
+def _fetch_backport_chunk(
+    session: requests.Session, chunk: list[tuple[tuple[str, int], list[str]]]
+) -> dict[tuple[str, int], dict[str, Any]]:
+    parts: list[str] = []
+    aliases: dict[str, tuple[tuple[str, int], list[str]]] = {}
+    for i, ((repo, number), branches) in enumerate(chunk):
+        owner, _, name = repo.partition("/")
+        if not (_NAME_RE.match(owner) and _NAME_RE.match(name)):
+            continue
+        alias = "s%d" % i
+        aliases[alias] = ((repo, number), branches)
+        refs = " ".join(
+            "branch%d: ref(qualifiedName: %s) { name }" % (j, json.dumps("refs/heads/" + b))
+            for j, b in enumerate(branches)
+        )
+        parts.append(
+            '%s: repository(owner: "%s", name: "%s") { nameWithOwner %s '
+            "pullRequest(number: %d) { %s } }" % (alias, owner, name, refs, int(number), _BACKPORT_PR_FIELDS)
+        )
+    if not parts:
+        return {}
+    resp = session.post(GRAPHQL_URL, json={"query": "query { %s }" % " ".join(parts)}, timeout=60)
+    resp.raise_for_status()
+    body = resp.json() or {}
+    data = body.get("data") or {}
+    out: dict[tuple[str, int], dict[str, Any]] = {}
+    for alias, ((repo, number), branches) in aliases.items():
+        obs = parse_backport_observation(data.get(alias) or {}, branches)
+        if obs is not None:
+            out[(repo.lower(), number)] = obs
+    return out
+
+
+def fetch_backport_observations(token: str, wanted: BranchRequests) -> dict[tuple[str, int], dict[str, Any]]:
+    """Observations keyed by (lowercased repo, source number); *wanted* maps each source
+    to the target branches whose existence to check. Sources that fail to resolve are
+    absent, never empty."""
+    items = list(wanted.items())
+    if not items:
+        return {}
+    chunks = [items[i : i + BACKPORT_CHUNK_SIZE] for i in range(0, len(items), BACKPORT_CHUNK_SIZE)]
+    session = requests.Session()
+    session.headers.update({"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+
+    def _run(chunk: list[tuple[tuple[str, int], list[str]]]) -> dict[tuple[str, int], dict[str, Any]]:
+        try:
+            return _fetch_backport_chunk(session, chunk)
+        except Exception as exc:
+            logger.warning("backport observation batch of %d failed: %s", len(chunk), exc)
+            return {}
+
+    out: dict[tuple[str, int], dict[str, Any]] = {}
     with ThreadPoolExecutor(min(len(chunks), MAX_PARALLEL_REQUESTS)) as ex:
         for part in ex.map(_run, chunks):
             out.update(part)
