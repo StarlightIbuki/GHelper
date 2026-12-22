@@ -23,8 +23,10 @@ def _repo_payload(suites, reviews=()):
         "pullRequest": {
             "number": 7, "title": "t", "body": "b", "state": "OPEN", "merged": False,
             "mergedAt": None, "headRefName": "feat", "baseRefName": "master", "headRefOid": "abc",
+            "author": {"login": "alice"},
             "labels": {"nodes": [{"name": "x"}]},
             "reviews": {"nodes": list(reviews)},
+            "reviewThreads": {"nodes": [{"isResolved": True}, {"isResolved": False}, {"isResolved": False}]},
             "commits": {"nodes": [{"commit": {"checkSuites": {"nodes": suites}}}]},
         },
     }
@@ -47,6 +49,8 @@ def test_snapshot_matches_pygithub_shape():
         MagicMock(),
     )
     assert snap.base.repo.full_name == "Kong/Kong-EE"
+    assert snap.user.login == "alice"
+    assert snap.unresolved_threads == 2
     assert snap.head.sha == "abc" and snap.state == "open" and not snap.merged
     assert [l.name for l in snap.labels] == ["x"]
     assert [r.id for r in snap.runs] == [2, 1]  # newest first, non-workflow suites dropped

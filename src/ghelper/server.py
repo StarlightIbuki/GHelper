@@ -595,12 +595,14 @@ class JSONRPCServer:
                 "pr_number": 0,
                 "pr_title": "",
                 "pr_base_title": "",
+                "pr_author": "",
                 "pr_type": "",
                 "is_backport": False,
                 "backport_target": "",
                 "backport_source_pr": 0,
                 "jobs": [],
                 "approvals": 0,
+                "unresolved_threads": 0,
                 "labels": [],
                 "has_conflicts": False,
             }
@@ -794,12 +796,14 @@ class JSONRPCServer:
                     "pr_number": int(raw.get("pr_number", 0) or 0),
                     "pr_title": str(raw.get("pr_title", "") or ""),
                     "pr_base_title": str(raw.get("pr_base_title", "") or ""),
+                    "pr_author": str(raw.get("pr_author", "") or ""),
                     "pr_type": str(raw.get("pr_type", "") or ""),
                     "is_backport": bool(raw.get("is_backport", False)),
                     "backport_target": _normalize_backport_target(raw.get("backport_target", "")),
                     "backport_source_pr": int(raw.get("backport_source_pr", 0) or 0),
                     "jobs": jobs,
                     "approvals": int(raw.get("approvals", 0) or 0),
+                    "unresolved_threads": int(raw.get("unresolved_threads", 0) or 0),
                     "has_conflicts": bool(raw.get("has_conflicts", False)),
                     "labels": [
                         str(x)
@@ -1066,6 +1070,7 @@ class JSONRPCServer:
             tracker["pr_number"] = pr_number
             tracker["pr_title"] = str(meta.get("pr_title", title) or title)
             tracker["pr_base_title"] = str(meta.get("pr_base_title", title) or title)
+            tracker["pr_author"] = str(getattr(getattr(pr, "user", None), "login", "") or tracker.get("pr_author", "") or "")
             tracker["pr_type"] = str(meta.get("pr_type", "") or "")
             tracker["backport_target"] = backport_target
             tracker["backport_source_pr"] = int(meta.get("backport_source_pr", 0) or 0)
@@ -1170,6 +1175,11 @@ class JSONRPCServer:
                     pass  # keep previous value
             else:
                 tracker["approvals"] = 0
+            # Only the GraphQL snapshot carries thread state; keep the previous
+            # count when polling through the REST fallback.
+            unresolved = getattr(pr, "unresolved_threads", None)
+            if isinstance(unresolved, int):
+                tracker["unresolved_threads"] = unresolved
 
             # Per-workflow retry tracking: run_attempts maps workflow name -> rerun count
             raw_ra = tracker.get("run_attempts")
@@ -1883,12 +1893,14 @@ class JSONRPCServer:
                 "pr_number": 0,
                 "pr_title": "",
                 "pr_base_title": "",
+                "pr_author": "",
                 "pr_type": "",
                 "is_backport": False,
                 "backport_target": "",
                 "backport_source_pr": 0,
                 "jobs": [],
                 "approvals": 0,
+                "unresolved_threads": 0,
                 "labels": [],
                 "has_conflicts": False,
             }

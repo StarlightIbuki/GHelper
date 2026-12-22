@@ -132,6 +132,8 @@
         .check-row-skipped, .check-row-neutral { --chk: #8b949e; }
         .check-icon { flex-shrink: 0; color: var(--chk, #57606a); }
         .check-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+        .check-author { color: #57606a; font-size: 11px; flex-shrink: 0; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .check-author-self { color: #9a6700; font-weight: 600; }
         .check-name-ignored { text-decoration: line-through; color: #8b949e; }
         .check-detail { color: #8b949e; font-size: 11px; flex-shrink: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .check-link { color: var(--blue, #0969da); font-size: 11px; flex-shrink: 0; text-decoration: none; margin-left: 4px; }
@@ -1221,10 +1223,13 @@
             } catch (err) { return null; }
         }
 
+        let currentUserLogin = '';
+
         async function refreshAuthStatus() {
             try {
                 const res = await fetch('/auth/status');
                 const data = await res.json();
+                currentUserLogin = (data && data.authenticated && data.login) || '';
                 if (data && data.authenticated) {
                     authStatusEl.innerHTML = `<strong>${escapeHtml(data.login)}</strong> <button class="secondary" style="padding:2px 8px; font-size:11px; margin-left:8px;" onclick="logoutAuth()">Logout</button>`;
                 } else {
@@ -3267,7 +3272,16 @@
                     const reviewLink = !reviewsMet && t.target
                         ? `<a href="${escapeHtml(t.target)}/files" target="_blank" rel="noopener noreferrer" class="check-link">Review →</a>`
                         : '';
-                    html.push(`<div class="check-row ${reviewsMet ? 'check-row-pass' : 'check-row-fail'}">${reviewsMet ? _SVG_CHECK : _SVG_X}<span class="check-name">${approvals} / ${reqReviews} approvals</span>${detail}${reviewLink}</div>`);
+                    const isOwnPr = !!t.pr_author && !!currentUserLogin && t.pr_author.toLowerCase() === currentUserLogin.toLowerCase();
+                    const authorHtml = !t.pr_author ? ''
+                        : isOwnPr
+                            ? `<span class="check-author check-author-self" title="You opened this PR, so you cannot approve it">your PR · can't approve</span>`
+                            : `<span class="check-author" title="PR author">by ${escapeHtml(t.pr_author)}</span>`;
+                    html.push(`<div class="check-row ${reviewsMet ? 'check-row-pass' : 'check-row-fail'}">${reviewsMet ? _SVG_CHECK : _SVG_X}<span class="check-name">${approvals} / ${reqReviews} approvals</span>${detail}${authorHtml}${reviewLink}</div>`);
+                    const unresolved = Number(t.unresolved_threads) || 0;
+                    if (unresolved > 0) {
+                        html.push(`<div class="check-row check-row-pending">${_SVG_REVIEW}<span class="check-name">${unresolved} unresolved comment thread${unresolved === 1 ? '' : 's'}</span>${t.target ? `<a href="${escapeHtml(t.target)}" target="_blank" rel="noopener noreferrer" class="check-link">Open →</a>` : ''}</div>`);
+                    }
                 }
             }
 
