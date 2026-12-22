@@ -1,253 +1,115 @@
 # ghelper
 
-A self-hosted, third-party dashboard for your GitHub pull requests and CI. ghelper
-tracks the PRs you care about and shows their check status, reviews, and
-failed-job logs in one place — as a terminal TUI or a web UI — so you don't have
-to bounce between GitHub tabs to see where everything stands.
+A self-hosted dashboard for the GitHub pull requests you're shepherding. Open it in
+your browser and see, for every PR you track, its CI checks, reviews, labels, and
+the log of the first failing job — without bouncing between GitHub tabs.
 
-Think of it as a focused status board for *the PRs you're shepherding right now*:
-paste in PR or run URLs (or pull in everything assigned to you), watch their CI
-live, drill into the first failing job's log without leaving the page, and group
-backport PRs together. Because it runs as a server, the board stays current even
-when your laptop is off — and it can optionally re-run failed CI for you while
-you're away, so a flaky job doesn't block a PR overnight.
+- **Web UI** — the main way to use ghelper. Paste PR URLs (or pull in everything
+  assigned to you), then watch CI status update live, filter by state, read failed
+  logs in place, and get a desktop notification when a PR turns green or red.
+- **Backport groups** — a merged PR that asks for backports gets a card showing every
+  target branch, so a backport the bot never created doesn't go unnoticed.
+- **AI assistants** — the same tracked-PR data is available to AI agents
+  and assistants through a [compact CLI](#cli-ghelper-status-and-ghelper-failures) or an
+  [MCP server](#mcp-server), so they can read failing CI without you pasting logs.
+- **Always on** — it runs as a server, so the board stays current when your laptop
+  is off. A terminal UI and an optional [auto-rerun](#auto-rerun-optional) for
+  flaky jobs are available too.
 
-Pairs naturally with the **Backport Tracker** userscript: pipe its copy-summary output directly into `ghelper watch` to populate the dashboard.
+Pairs with the **Backport Tracker** userscript: [paste its summary](#importing-from-backport-tracker) into the web UI's **Add PRs** box.
 
-## Requirements
+![The ghelper web UI tracking a handful of example PRs: a failing check, a pending run, a merge conflict, and a backport group with a missing branch](docs/web-ui.png)
 
-- Python 3.9+
-- A GitHub personal access token (see [Authentication](#authentication))
+## Contents
 
-## Installation
+- [Quick start](#quick-start)
+- [Web UI](#web-ui)
+- [Using ghelper with AI assistants](#using-ghelper-with-ai-assistants)
+- [Backport tracking](#backport-tracking)
+- [Per-repo configuration](#per-repo-configuration)
+- [Hosting the dashboard](#hosting-the-dashboard)
+- [Terminal usage](#terminal-usage)
+- [Authentication](#authentication)
+- [Command overview](#command-overview) · [Files](#files)
 
-```bash
-pip install -e .
-```
+## Quick start
 
-This installs the `ghelper` command.
-
-## Authentication
-
-You need a GitHub token with permission to read and trigger workflow reruns.
-
-The default sign-in flow uses GitHub's device authorization flow:
-
-```
-ghelper auth
-```
-
-prints a browser URL and short code, then polls GitHub until you approve the
-device login.
-
-If you prefer to keep using a PAT, pass `--pat` to fall back to the previous
-token-based flow.
-
-### Device flow
-
-1. Run `ghelper auth`.
-2. Open the URL printed by the command if your browser does not open automatically.
-3. Enter the short code shown in the terminal.
-4. Approve the login in GitHub.
-
-Device-flow tokens use the `repo` scope and work for repos you can access,
-including org-owned repos.
-
-**`auth` options:**
-
-| Flag | Description |
-|---|---|
-| `--device` / `--pat` | Device flow (default) or PAT consent-page mode |
-| `--classic` | Use the classic-PAT consent page (PAT mode only) |
-| `--org ORG_OR_USER` | Pre-select an org/user on the fine-grained PAT page (PAT mode only) |
-| `--no-browser` | Don't auto-open the browser; just print the URL |
-
-On success the token is validated against the GitHub API and saved to
-`~/.ghelper.json` (chmod 600), so later `watch` / `ls` / `logs` invocations pick
-it up without `--token` or `GITHUB_TOKEN`.
-
-### PAT mode
-
-Use `ghelper auth --pat` if you want to keep using a PAT.
-
-Fine-grained PATs:
-
-1. Follow the link printed by `ghelper auth --pat`.
-2. Select the target repository.
-3. Under **Repository permissions → Actions**, choose **Read and write**.
-4. No other permissions are needed.
-
-Classic PATs:
-
-1. Follow the classic link printed by `ghelper auth --pat --classic`.
-2. The `repo` scope will be pre-selected — that is sufficient.
-
-> The `repo` scope grants write access to all repository resources, not just
-> Actions. Use a fine-grained PAT if you want tighter access control.
-
-### Providing the token
+Requires Python 3.9+ (3.10+ for the MCP extra) and a GitHub account.
 
 ```bash
-export GITHUB_TOKEN=ghp_your_token_here
-```
-
-For device flow, the GitHub OAuth client ID is built in. You only need to set
-the client secret for the `/auth?code=...` OAuth exchange path:
-
-```bash
-export GHELPER_GITHUB_CLIENT_SECRET=your_client_secret_here
-```
-
-You can still override the embedded client ID by setting
-`GHELPER_GITHUB_CLIENT_ID` if needed.
-
----
-
-## Command overview
-
-| Command | What it does |
-|---|---|
-| `ghelper auth` | Start device flow by default; `--pat` keeps PAT mode |
-| `ghelper watch [TARGETS]...` | The dashboard: live PR/CI status as a TUI and/or web UI, with optional auto-rerun |
-| `ghelper ls` | List assigned PRs as Backport-Tracker-compatible markdown |
-| `ghelper logs [TARGETS]...` | Print failed-job logs (`--grep` to filter) |
-| `ghelper status [PR]...` | CI status in a few lines — for agents and scripts (see [below](#ghelper-status-and-ghelper-failures)) |
-| `ghelper failures [PR]...` | Why CI fails: the failed job's log cut to the lines that explain it |
-| `ghelper config show \| set \| clear` | Manage per-repo defaults at `~/.ghelper.json` |
-| `ghelper config edit-log-filter` | Edit the per-repo failed-CI log-extraction filter in `$EDITOR` |
-| `ghelper config export \| import` | Back up / restore a repo's full config (requirements + log filter) |
-| `ghelper mcp` | Run an MCP server (stdio) exposing tracked PRs/CI status as AI-facing tools |
-
-`watch` is the dashboard itself. The TUI is just one front-end onto an embedded server — the same tracker model is exposed over HTTP/JSON-RPC and the web UI when `--serve` is set, and you can run it purely as a headless server with `--serve --no-tui`. Auto-rerun is a per-tracker option layered on top of the live view, not the point of the tool.
-
----
-
-## `ghelper watch`
-
-Opens the dashboard over a set of tracked targets. Each target becomes a row
-showing its live CI checks, review/label state, and (on demand) the first
-failing job's log; runs against the same repo are grouped, and backport sets are
-collapsed together. Add `--serve` for the web UI, or `--serve --no-tui` to run it
-as a pure background server.
-
-```
-ghelper watch [OPTIONS] [TARGETS]...
-```
-
-TARGETS can be any mix of:
-
-| Format | Example |
-|---|---|
-| Actions run URL | `https://github.com/owner/repo/actions/runs/12345` |
-| PR URL | `https://github.com/owner/repo/pull/456` |
-| Bare run ID | `12345` (requires `-R owner/repo`) |
-| Session ref | `#last`, `#3` — resume a previous invocation |
-
-You can also pipe markdown summaries (e.g. from `ghelper ls` or Backport Tracker) on stdin. Targets can be added live from the TUI with `a`, or via the web UI / JSON-RPC when `--serve` is set.
-
-**Options:**
-
-| Flag | Default | Description |
-|---|---|---|
-| `-t, --token` | `$GITHUB_TOKEN` | GitHub PAT (required) |
-| `-R, --repo OWNER/REPO` | — | Required for bare run IDs |
-| `--rerun` / `--no-rerun` | `--no-rerun` | Auto-rerun failed CI for tracked PRs (off by default — dashboard only) |
-| `-n, --retries N` | `3` | Maximum rerun attempts per run (only applies with `--rerun`) |
-| `-i, --interval SECS` | `30` | Server-side polling interval |
-| `--ignore JOB` | — | CI job substring to ignore; repeatable |
-| `-a, --assigned` | off | Watch PRs assigned to the current user |
-| `--filter REGEX` | — | Regex filter (with `--assigned`) |
-| `--include-closed` | off | Include closed PRs (with `--assigned`) |
-| `--include-drafts` | off | Include draft PRs (with `--assigned`) |
-| `--serve` | off | Expose HTTP/JSON-RPC + web UI |
-| `--host HOST` | `127.0.0.1` | HTTP bind host (with `--serve`) |
-| `--port PORT` | `53210` | HTTP bind port (with `--serve`) |
-| `--no-tui` | off | Skip the Rich dashboard (useful with `--serve`) |
-| `--quiet` | off | Suppress streaming event lines (non-TTY mode) |
-
-The embedded server also exposes `GET /auth`. Pass `?code=...` to exchange an
-OAuth code for a token, or `?token=...` to set a PAT directly. The OAuth code
-exchange requires `GHELPER_GITHUB_CLIENT_ID` and
-`GHELPER_GITHUB_CLIENT_SECRET`.
-
-### TUI shortcuts (in `watch`)
-
-| Key | Action |
-|---|---|
-| `Tab` | Cycle panes (targets → runs → jobs → logs) |
-| `j`/`k` or `↑`/`↓` | Move selection / scroll |
-| `←`/`→` or `PgUp`/`PgDn` | Page step within the current pane |
-| `g`/`G` or `Home`/`End` | Jump to top / bottom |
-| `Space` | Expand / collapse the selected aggregate group |
-| `a` | Add a tracker via modal prompt |
-| `d` | Remove the selected tracker |
-| `r` | Force-refresh the selected tracker (all if not on targets) |
-| `l` | Toggle the logs pane |
-| `o`, `Enter` | Open the selected item in your browser |
-| `Ctrl-C` | Exit |
-
-### Headless / server mode
-
-```bash
+git clone <this repo> && cd gh-helper
+pip install -e .          # installs the `ghelper` command
+ghelper auth              # sign in via GitHub's device flow; token saved to ~/.ghelper.json
 ghelper watch --serve --no-tui
 ```
 
-starts the JSON-RPC server (`/rpc`) and web UI on `127.0.0.1:53210` (override with `--host`/`--port`). Trackers added via the web UI or RPC are persisted to `~/.ghelper-trackers.json` and reload across restarts.
+Open <http://127.0.0.1:53210>, click **Add PRs**, and paste PR URLs, markdown links,
+or `owner/repo#123` references — or click **Get Assigned PRs**. Trackers are saved to
+`~/.ghelper-trackers.json`, so they survive restarts.
 
----
+To start with your assigned PRs already loaded: `ghelper watch --serve --no-tui -a`.
+You can also sign in from the web UI instead of running `ghelper auth`.
 
-## `ghelper ls`
+## Web UI
 
-Export PRs assigned to the authenticated user, in the same markdown format Backport Tracker emits. Useful as input to `watch`.
+Start it with `ghelper watch --serve` (add `--no-tui` to run it as a plain background
+server; `--host` / `--port` change the bind address, default `127.0.0.1:53210`).
+
+- **Add PRs** — paste URLs, markdown, or `owner/repo#123` references, or load the PRs assigned
+  to you. A pasted [Backport Tracker summary](#importing-from-backport-tracker) works too.
+- **Live status** — each PR shows its checks, review and label state, and merge conflicts. The
+  server polls GitHub on its own schedule, so the page is current whenever you open it.
+- **Failed-job logs** — open a failing PR to read the first failing job's log without leaving the page, cut down by the
+  [per-repo log filter](#per-repo-log-filter).
+- **Filter chips** — narrow the list by status, "needs action", backport PRs, or backports not created.
+- **Backport groups** — one card per merged PR with a target per branch. See [Backport tracking](#backport-tracking).
+- **Ticket links** — a chip for the ticket a PR points to, highlighted once every backport is merged.
+  See [Ticket links](#ticket-links).
+- **Notifications** — toggle desktop notifications for a tracked PR's CI turning green or red.
+- **Copy Report** — copy a markdown status report of all tracked PRs.
+- **Sync All** — refresh everything now instead of waiting for the next poll.
+- **Per-repo Config…** — ignored jobs, required reviews and labels, log filter, ticket rules.
+- **MCP indicator** — shows whether the [MCP server](#mcp-server) is on, with its URL and a ready-to-copy
+  connect command.
+
+### Importing from Backport Tracker
+
+In the Backport Tracker sidebar panel, click **Copy summary**, then paste it into the web UI's **Add PRs** box (or, from a terminal, `pbpaste | ghelper watch -n 3`). ghelper extracts all GitHub URLs from the markdown automatically and reads any `ignore_ci="..."` directive embedded in the comment header.
+
+A pasted summary may also include a leading title line and status rows that have
+no PR link yet, e.g.:
 
 ```
-ghelper ls
+fix(plugins): oidc compliance of redirect_uri in different grant_types
+[MISSING] next/3.10.x.x
+[MISSING] next/3.11.x.x
+[MERGED] next/3.14.x.x: https://github.com/Kong/kong-ee/pull/18741
+[MERGED] ai-master: https://github.com/Kong/kong-ee/pull/18745
 ```
 
-**Options:**
+The title line is captured for display, rows with a PR URL become tracked PRs,
+and `[MISSING]`-style rows (branches without a backport PR yet) are surfaced as
+"nothing to track" instead of being treated as targets. The same parsing applies
+in the web UI's **Add PRs** box and to `ghelper watch` on stdin.
 
-| Flag | Default | Description |
+## Using ghelper with AI assistants
+
+Agents can read the same tracked PRs and failing CI the web UI shows, so you can ask
+"why is my PR red?" instead of pasting logs. Two interfaces, same compact output:
+
+| | CLI | MCP server |
 |---|---|---|
-| `-t, --token` | `$GITHUB_TOKEN` | GitHub PAT |
-| `-R, --repo OWNER/REPO` | — | Optional repo scope |
-| `--include-closed` | off | Include closed PRs |
-| `--include-drafts` | off | Include draft PRs |
-| `--filter REGEX` | — | Regex filter against branch/title/url/repo |
+| How | `ghelper status`, `ghelper failures` | `pr_status`, `pr_failures`, `my_prs` tools |
+| Best for | Agents that can run shell commands, scripts | Clients that speak MCP |
+| Cost | Nothing until used | Tool schemas sit in every conversation (kept small) |
 
----
-
-## `ghelper logs`
-
-Print failed workflow jobs and their logs. By default the per-repo
-[log filter](#per-repo-log-filter) chooses which failed job to show and how to
-grep it; `--grep` overrides that filter for this run, keeping only matching lines
-plus adjacent context, with matched text highlighted.
-
-```
-ghelper logs --grep 'AssertionError|Traceback' --context 3 \
-  https://github.com/owner/repo/actions/runs/12345
-```
-
-**Options:**
-
-| Flag | Default | Description |
-|---|---|---|
-| `-t, --token` | `$GITHUB_TOKEN` | GitHub PAT |
-| `-R, --repo OWNER/REPO` | — | Required for bare run IDs |
-| `--grep REGEX` | — | Override the saved log filter: print only matching lines (supports trailing `+N`/`-N` context) |
-| `--context N` | `2` | Symmetric lines around each `--grep` match (when `--grep` has no `+N`/`-N` tokens) |
-| `--all-jobs` | off | Show every failed job, bypassing the log filter's job-name selection |
-
-You can pipe summary text containing GitHub URLs instead of listing TARGETS.
-
----
-
-## `ghelper status` and `ghelper failures`
+### CLI: `ghelper status` and `ghelper failures`
 
 Compact, non-interactive views of CI, built for AI agents that run shell commands
 (and for scripts). They print results only — no progress output — and cost no
 tokens until used, unlike an MCP server whose tool schemas sit in every
-conversation. The [MCP tools](#mcp-server) return the same text.
+conversation. The [MCP tools](#mcp-server) return the same text. Tracked PRs are
+read from the same data the web UI maintains, so the agent sees what you see.
 
 A `PR` is `owner/repo#N`, a PR URL, or a bare number. A bare number takes its
 repo from `-R`, else from the tracked PRs, else from the current git checkout's
@@ -302,63 +164,44 @@ fold into `(xN)`. Lines are numbered against the saved full log, so
 `sed -n '6180,6240p' <log>` or `rg` on that file goes deeper with no second download.
 Job logs are saved once and reused: a finished job's id, and so its log, never changes.
 
----
+### MCP server
 
-## `ghelper config`
+An [MCP](https://modelcontextprotocol.io) server exposes tracked PRs/CI status
+as tools any MCP-capable AI assistant can call directly.
+There are two ways to run it:
 
-Persistent per-repo defaults at `~/.ghelper.json`.
+- **Embedded in the dashboard**, over HTTP — add `--mcp` to `ghelper watch --serve`.
+  It runs in the same process as the web UI on its own port (`--mcp-port`, default
+  53211) and shares that process's live state, so one process serves both the
+  dashboard and your assistants.
+- **Standalone**, over stdio — `ghelper mcp`. Meant to be launched by the MCP client
+  itself. Reads the same on-disk tracker files as the dashboard, so it works
+  whether or not `ghelper watch` is running.
 
 ```bash
-ghelper config show
-ghelper config show -R owner/repo
-ghelper config set -R owner/repo --ignore lint --ignore build-docs --required-label release-ready --required-reviews 1
-ghelper config clear -R owner/repo
+pip install -e '.[mcp]'
+
+# alongside the dashboard (http://127.0.0.1:53211/mcp)
+ghelper watch --serve --no-tui --mcp
+# then point your MCP client at it as an HTTP server
+
+# or standalone, stdio: configure your MCP client to launch
+#   command: ghelper    args: ["mcp"]
 ```
 
-Saved fields per repo:
+| Tool | Purpose |
+|---|---|
+| `pr_status(refs?, failing_only?, live?)` | CI status and merge conflicts of PRs, passing ones folded into a line (a PR with conflicts is never folded). No `refs` = every tracked PR. A PR not being tracked is fine: it is looked up live |
+| `pr_failures(refs?, max_lines?, job?, live?)` | The first failed job's log cut to the lines that explain it, numbered against a saved full log whose path is given. No `refs` = every tracked failing PR, in one call |
+| `my_prs(repo?, include_closed?, include_drafts?)` | PRs assigned to the authenticated user (GitHub search), folded like `pr_status` |
 
-- `ignore_ci`: CI job-name substrings to ignore in rerun decisions
-- `required_labels`: label substrings required on PR targets
-- `required_reviews`: minimum approvals on PR targets (advisory in `watch`)
-- `log_filter`: the failed-CI log-extraction filter (see below)
+`refs` entries are `owner/repo#N`, a PR URL, or a bare `N` when only one tracked
+repo has that number. A bundled `triage_ci_failures` prompt walks the assistant
+through the intended flow.
 
-### Ticket links
+---
 
-The web UI shows a link chip for the ticket a PR points to, and highlights it (with a toast)
-once every PR in a backport group is merged, so you know when to update the ticket.
-
-GitHub issues work with no setup: issues GitHub links to the PR, `Fixes #N` / `Closes owner/repo#N`,
-issue URLs, and a bare `#N` under an "Issue reference" / "Related issue" heading.
-For any other tracker, add rules to `~/.ghelper.json` (top-level `issue_rules`, or
-`repos.<owner/repo>.issue_rules` to override per repo):
-
-```json
-"issue_rules": [
-  {
-    "name": "Jira (issue reference section)",
-    "pattern": "#+\\s*[Ii]ssue [Rr]eference\\s*\\n+\\s*(?:https://my-org\\.atlassian\\.net/browse/)?([A-Z][A-Z0-9]+-\\d+)",
-    "url": "https://my-org.atlassian.net/browse/{1}"
-  },
-  {
-    "name": "Jira (anywhere)",
-    "pattern": "(?:browse/|\\b)((?:FEAT|BUG)-\\d+)\\b",
-    "url": "https://my-org.atlassian.net/browse/{1}"
-  }
-]
-```
-
-- A rule is a regex (`re.MULTILINE`, run over the PR description with HTML comments removed) and an
-  optional `url` / `label` template: `{0}` whole match, `{1}`... capture groups, `{name}` named groups,
-  `{repo}` the PR's `owner/name`. Without `url`, the first capture group (or the whole match) must itself be a link.
-- Rules are tried in order and **the first rule that matches wins**, so put a section-scoped rule first and a
-  looser one after it as the fallback. Order: per-repo rules, global rules, GitHub's linked issues, built-in GitHub rules.
-- Only `http(s)` links are produced. Edits to the file apply on the next poll.
-- **Per repo:** rules under `repos.<owner/repo>.issue_rules` apply to that repo only. Edit them in the web UI
-  (repo **Config…** → **Ticket links**) or through `ghelper config export` / `import`, which carry them as
-  `issue_rules` next to the requirements and log filter (a bundle without the key leaves them untouched;
-  an empty list removes them). Global `issue_rules` are file-only and are not part of any repo's bundle.
-
-### Backport tracking
+## Backport tracking
 
 A merged PR whose labels ask for backports gets a **backport group** that exists from the
 moment of merge, with one target per branch, whether or not any backport PR has been
@@ -414,6 +257,63 @@ head branch pointing at the source PR (`#123`), which covers Mergify, backport-a
 home-grown bots. State is kept in `~/.ghelper-backports.json`; removing a group (RPC
 `backportGroupRemove`) is remembered, so it is not recreated.
 
+---
+
+## Per-repo configuration
+
+Persistent per-repo defaults live in `~/.ghelper.json`. Most of it can be edited from
+the web UI (a repo's **Config…**); the CLI does the same:
+
+```bash
+ghelper config show
+ghelper config show -R owner/repo
+ghelper config set -R owner/repo --ignore lint --ignore build-docs --required-label release-ready --required-reviews 1
+ghelper config clear -R owner/repo
+```
+
+Saved fields per repo:
+
+- `ignore_ci`: CI job-name substrings to ignore in rerun decisions
+- `required_labels`: label substrings required on PR targets
+- `required_reviews`: minimum approvals on PR targets (advisory in `watch`)
+- `log_filter`: the failed-CI log-extraction filter (see below)
+
+### Ticket links
+
+The web UI shows a link chip for the ticket a PR points to, and highlights it (with a toast)
+once every PR in a backport group is merged, so you know when to update the ticket.
+
+GitHub issues work with no setup: issues GitHub links to the PR, `Fixes #N` / `Closes owner/repo#N`,
+issue URLs, and a bare `#N` under an "Issue reference" / "Related issue" heading.
+For any other tracker, add rules to `~/.ghelper.json` (top-level `issue_rules`, or
+`repos.<owner/repo>.issue_rules` to override per repo):
+
+```json
+"issue_rules": [
+  {
+    "name": "Jira (issue reference section)",
+    "pattern": "#+\\s*[Ii]ssue [Rr]eference\\s*\\n+\\s*(?:https://my-org\\.atlassian\\.net/browse/)?([A-Z][A-Z0-9]+-\\d+)",
+    "url": "https://my-org.atlassian.net/browse/{1}"
+  },
+  {
+    "name": "Jira (anywhere)",
+    "pattern": "(?:browse/|\\b)((?:FEAT|BUG)-\\d+)\\b",
+    "url": "https://my-org.atlassian.net/browse/{1}"
+  }
+]
+```
+
+- A rule is a regex (`re.MULTILINE`, run over the PR description with HTML comments removed) and an
+  optional `url` / `label` template: `{0}` whole match, `{1}`... capture groups, `{name}` named groups,
+  `{repo}` the PR's `owner/name`. Without `url`, the first capture group (or the whole match) must itself be a link.
+- Rules are tried in order and **the first rule that matches wins**, so put a section-scoped rule first and a
+  looser one after it as the fallback. Order: per-repo rules, global rules, GitHub's linked issues, built-in GitHub rules.
+- Only `http(s)` links are produced. Edits to the file apply on the next poll.
+- **Per repo:** rules under `repos.<owner/repo>.issue_rules` apply to that repo only. Edit them in the web UI
+  (repo **Config…** → **Ticket links**) or through `ghelper config export` / `import`, which carry them as
+  `issue_rules` next to the requirements and log filter (a bundle without the key leaves them untouched;
+  an empty list removes them). Global `issue_rules` are file-only and are not part of any repo's bundle.
+
 ### Per-repo log filter
 
 `ghelper logs`, the TUI logs pane, and the web UI all decide *which* failed job
@@ -455,132 +355,6 @@ ghelper config import -R owner/repo config.json
 
 ---
 
-## MCP server
-
-An [MCP](https://modelcontextprotocol.io) server exposes tracked PRs/CI status
-as tools an AI assistant (Claude Code, Claude Desktop, etc.) can call directly,
-instead of you copy-pasting CI logs into the chat. There are two ways to run
-it:
-
-- **Standalone**, over stdio — `ghelper mcp`. Meant to be launched by the MCP
-  client itself (it manages the subprocess's lifecycle). Reads the same
-  on-disk cache/tracker files as `watch`/`ls`, so it works whether or not a
-  `ghelper watch` process is also running.
-- **Embedded in the dashboard**, over HTTP — add `--mcp` to `ghelper watch
-  --serve`. Runs in the same process as the web UI on its own port
-  (`--mcp-port`, default 53211), sharing that process's live in-memory state
-  directly — no extra disk round-trip, and one long-running process serves
-  both the dashboard and any AI assistants pointed at it.
-
-Install the extra, then either:
-
-```bash
-pip install -e '.[mcp]'
-claude mcp add ghelper -- ghelper mcp                 # standalone, stdio
-# or, alongside the dashboard:
-ghelper watch --serve --no-tui --mcp -a               # http://127.0.0.1:53211/mcp
-claude mcp add --transport http ghelper http://127.0.0.1:53211/mcp
-```
-
-Three tools, with one-line descriptions — the schemas are the standing cost of
-an MCP server, so they are kept small (well under half the size of the previous
-five-tool set). Output is the same compact text as `ghelper status` / `ghelper failures`.
-Agents that run shell commands can use those instead and skip the MCP server
-entirely.
-
-| Tool | Purpose |
-|---|---|
-| `pr_status(refs?, failing_only?, live?)` | CI status and merge conflicts of PRs, passing ones folded into a line (a PR with conflicts is never folded). No `refs` = every tracked PR. A PR not being tracked is fine: it is looked up live |
-| `pr_failures(refs?, max_lines?, job?, live?)` | The first failed job's log cut to the lines that explain it, numbered against a saved full log whose path is given. No `refs` = every tracked failing PR, in one call |
-| `my_prs(repo?, include_closed?, include_drafts?)` | PRs assigned to the authenticated user (GitHub search), folded like `pr_status` |
-
-`refs` entries are `owner/repo#N`, a PR URL, or a bare `N` when only one tracked
-repo has that number.
-
-> Earlier versions had `list_tracked_prs`, `get_pr_ci_status`,
-> `get_failing_job_log`, `list_my_prs` and `refresh_tracker`. `pr_status` replaces
-> the first two and (with `live`) the last; `pr_failures` replaces
-> `get_failing_job_log`, and also covers every failing PR in one call.
-
-A bundled `triage_ci_failures` prompt walks the assistant through the intended
-flow.
-
-The web UI's header shows an **MCP on/off** indicator next to the tracker
-summary. Click it any time — if MCP is enabled it shows the live URL and a
-ready-to-copy `claude mcp add` command; if it's off, it shows the `--mcp`
-restart command instead of leaving you to find this section.
-
----
-
-## Examples
-
-```bash
-# Export assigned PRs in backport-tracker format
-ghelper ls
-
-# Pipe to watch (dashboard only)
-ghelper ls | ghelper watch
-
-# Watch a single Actions run
-ghelper watch https://github.com/owner/repo/actions/runs/12345
-
-# Watch all runs for a PR
-ghelper watch https://github.com/owner/repo/pull/456
-
-# Bare run ID — requires -R
-ghelper watch -R owner/repo 12345
-
-# Opt into auto-rerun: up to 5 retries, check every minute
-ghelper watch --rerun -n 5 -i 60 https://github.com/owner/repo/pull/456
-
-# Ignore two CI jobs
-ghelper watch --ignore lint --ignore docs https://github.com/owner/repo/pull/456
-
-# Watch all assigned PRs
-ghelper watch -a
-
-# Resume the previous session
-ghelper watch #last
-
-# Pipe backport-tracker "Copy summary" output
-pbpaste | ghelper watch
-
-# Inspect failed logs
-ghelper logs --grep 'AssertionError|Traceback' --context 3 \
-  https://github.com/owner/repo/pull/456
-
-# Headless server mode (no TUI, web UI on localhost:53210)
-ghelper watch --serve --no-tui
-```
-
-### Backport Tracker integration
-
-In the Backport Tracker sidebar panel, click **Copy summary**, then:
-
-```bash
-pbpaste | ghelper watch -n 3
-```
-
-`ghelper watch` extracts all GitHub URLs from the markdown automatically and reads any `ignore_ci="..."` directive embedded in the comment header.
-
-A pasted summary may also include a leading title line and status rows that have
-no PR link yet, e.g.:
-
-```
-fix(plugins): oidc compliance of redirect_uri in different grant_types
-[MISSING] next/3.10.x.x
-[MISSING] next/3.11.x.x
-[MERGED] next/3.14.x.x: https://github.com/Kong/kong-ee/pull/18741
-[MERGED] ai-master: https://github.com/Kong/kong-ee/pull/18745
-```
-
-The title line is captured for display, rows with a PR URL become watch targets,
-and `[MISSING]`-style rows (branches without a backport PR yet) are surfaced as
-"nothing to track" instead of being treated as targets. The same parsing applies
-in the web UI's **Add Targets** import box.
-
----
-
 ## Hosting the dashboard
 
 Run it on a small box so the dashboard is always live and reachable from a
@@ -596,7 +370,219 @@ nohup ghelper watch --serve --no-tui --host 0.0.0.0 --port 9999 \
   >> ~/ghelper.log 2>&1 &
 ```
 
-Trackers persist in `~/.ghelper-trackers.json`, so the server can be restarted without losing state. Open the dashboard at `http://<host>:9999/` or drive it via `POST /rpc`.
+Open `http://<host>:9999/`, or drive it via `POST /rpc`. Trackers persist in
+`~/.ghelper-trackers.json`, so the server can be restarted without losing state.
+
+> **The server has no login of its own.** Anyone who can reach the port can see your
+> tracked PRs and act with your GitHub token (including re-running workflows). Keep it
+> on `127.0.0.1`, or put it behind a VPN, SSH tunnel, or an authenticating reverse proxy
+> before binding it to a shared network.
+
+---
+
+## Terminal usage
+
+You can also use ghelper entirely from the terminal.
+
+### `ghelper watch`
+
+The same engine as the web UI, shown as a TUI. Without `--serve` there is no web UI;
+with `--serve` both run together.
+
+```
+ghelper watch [OPTIONS] [TARGETS]...
+```
+
+TARGETS can be any mix of:
+
+| Format | Example |
+|---|---|
+| Actions run URL | `https://github.com/owner/repo/actions/runs/12345` |
+| PR URL | `https://github.com/owner/repo/pull/456` |
+| Bare run ID | `12345` (requires `-R owner/repo`) |
+| Session ref | `#last`, `#3` — resume a previous invocation |
+
+You can also pipe markdown summaries (e.g. from `ghelper ls` or Backport Tracker) on stdin.
+Targets can be added live from the TUI with `a`, or from the web UI / JSON-RPC.
+
+**Options:**
+
+| Flag | Default | Description |
+|---|---|---|
+| `-t, --token` | `$GITHUB_TOKEN` | GitHub token (defaults to the one saved by `ghelper auth`) |
+| `-R, --repo OWNER/REPO` | — | Required for bare run IDs |
+| `-i, --interval SECS` | `30` | Server-side polling interval |
+| `--ignore JOB` | — | CI job substring to ignore; repeatable |
+| `-a, --assigned` | off | Watch PRs assigned to the current user |
+| `--filter REGEX` | — | Regex filter (with `--assigned`) |
+| `--include-closed` | off | Include closed PRs (with `--assigned`) |
+| `--include-drafts` | off | Include draft PRs (with `--assigned`) |
+| `--serve` | off | Expose the web UI and HTTP/JSON-RPC |
+| `--host HOST` | `127.0.0.1` | HTTP bind host (with `--serve`) |
+| `--port PORT` | `53210` | HTTP bind port (with `--serve`) |
+| `--mcp` | off | Also serve [MCP](#mcp-server) over HTTP (with `--serve`) |
+| `--mcp-port PORT` | `53211` | MCP bind port (with `--mcp`) |
+| `--no-tui` | off | Skip the terminal dashboard (useful with `--serve`) |
+| `--quiet` | off | Suppress streaming event lines (non-TTY mode) |
+| `--rerun` / `--no-rerun` | `--no-rerun` | [Auto-rerun](#auto-rerun-optional) failed CI |
+| `-n, --retries N` | `3` | Maximum rerun attempts per run (with `--rerun`) |
+
+#### Shortcuts
+
+| Key | Action |
+|---|---|
+| `Tab` | Cycle panes (targets → runs → jobs → logs) |
+| `j`/`k` or `↑`/`↓` | Move selection / scroll |
+| `←`/`→` or `PgUp`/`PgDn` | Page step within the current pane |
+| `g`/`G` or `Home`/`End` | Jump to top / bottom |
+| `Space` | Expand / collapse the selected aggregate group |
+| `a` | Add a tracker via modal prompt |
+| `d` | Remove the selected tracker |
+| `r` | Force-refresh the selected tracker (all if not on targets) |
+| `l` | Toggle the logs pane |
+| `o`, `Enter` | Open the selected item in your browser |
+| `Ctrl-C` | Exit |
+
+### `ghelper ls`
+
+Export PRs assigned to the authenticated user, in the same markdown format Backport Tracker emits. Useful as input to `watch`.
+
+```
+ghelper ls
+```
+
+**Options:**
+
+| Flag | Default | Description |
+|---|---|---|
+| `-t, --token` | `$GITHUB_TOKEN` | GitHub PAT |
+| `-R, --repo OWNER/REPO` | — | Optional repo scope |
+| `--include-closed` | off | Include closed PRs |
+| `--include-drafts` | off | Include draft PRs |
+| `--filter REGEX` | — | Regex filter against branch/title/url/repo |
+
+### `ghelper logs`
+
+Print failed workflow jobs and their logs. By default the per-repo
+[log filter](#per-repo-log-filter) chooses which failed job to show and how to
+grep it; `--grep` overrides that filter for this run, keeping only matching lines
+plus adjacent context, with matched text highlighted.
+
+```
+ghelper logs --grep 'AssertionError|Traceback' --context 3 \
+  https://github.com/owner/repo/actions/runs/12345
+```
+
+**Options:**
+
+| Flag | Default | Description |
+|---|---|---|
+| `-t, --token` | `$GITHUB_TOKEN` | GitHub PAT |
+| `-R, --repo OWNER/REPO` | — | Required for bare run IDs |
+| `--grep REGEX` | — | Override the saved log filter: print only matching lines (supports trailing `+N`/`-N` context) |
+| `--context N` | `2` | Symmetric lines around each `--grep` match (when `--grep` has no `+N`/`-N` tokens) |
+| `--all-jobs` | off | Show every failed job, bypassing the log filter's job-name selection |
+
+You can pipe summary text containing GitHub URLs instead of listing TARGETS.
+
+### Examples
+
+```bash
+# Web UI on localhost:53210, assigned PRs preloaded
+ghelper watch --serve --no-tui -a
+
+# Terminal dashboard for one PR, or one Actions run
+ghelper watch https://github.com/owner/repo/pull/456
+ghelper watch https://github.com/owner/repo/actions/runs/12345
+
+# Bare run ID — requires -R
+ghelper watch -R owner/repo 12345
+
+# Ignore two CI jobs
+ghelper watch --ignore lint --ignore docs https://github.com/owner/repo/pull/456
+
+# Resume the previous session
+ghelper watch #last
+
+# Export assigned PRs and feed them to watch
+ghelper ls | ghelper watch
+
+# Inspect failed logs
+ghelper logs --grep 'AssertionError|Traceback' --context 3 \
+  https://github.com/owner/repo/pull/456
+```
+
+### Auto-rerun (optional)
+
+Off by default. A tracker can re-run its failed CI jobs (up to a retry limit) so a flaky
+job doesn't block a PR overnight. Turn it on per PR in the web UI (the retry toggle, or
+**Auto-rerun** when adding PRs), or for a whole `watch` with `--rerun`:
+
+```bash
+ghelper watch --rerun -n 5 -i 60 https://github.com/owner/repo/pull/456
+```
+
+Jobs matching `ignore_ci` are never re-run. This needs a token that can trigger workflow
+reruns (see [Authentication](#authentication)).
+
+---
+
+## Authentication
+
+ghelper needs a GitHub token that can read your PRs and Actions runs (and, only if you
+use [auto-rerun](#auto-rerun-optional), re-run workflows). Pick one:
+
+**Device flow (default)** — `ghelper auth` prints a URL and a short code. Open the URL
+(the browser opens automatically unless `--no-browser`), enter the code, and approve.
+The token uses the `repo` scope, works for org-owned repos you can access, is validated
+against the GitHub API, and is saved to `~/.ghelper.json` (chmod 600). Later commands pick
+it up without `--token` or `GITHUB_TOKEN`.
+
+**Personal access token** — `ghelper auth --pat`, or just `export GITHUB_TOKEN=ghp_...`.
+
+- *Fine-grained:* follow the printed link, select the repository, and under
+  **Repository permissions → Actions** choose **Read and write**. Nothing else is needed.
+- *Classic:* `ghelper auth --pat --classic` pre-selects the `repo` scope, which is sufficient.
+
+> The `repo` scope grants write access to all repository resources, not just Actions.
+> Use a fine-grained PAT for tighter access control.
+
+You can also sign in from the web UI when the server is running with `--serve`.
+
+| `auth` flag | Description |
+|---|---|
+| `--device` / `--pat` | Device flow (default) or PAT consent-page mode |
+| `--classic` | Use the classic-PAT consent page (PAT mode only) |
+| `--org ORG_OR_USER` | Pre-select an org/user on the fine-grained PAT page (PAT mode only) |
+| `--no-browser` | Don't auto-open the browser; just print the URL |
+
+**Environment variables**
+
+| Variable | Purpose |
+|---|---|
+| `GITHUB_TOKEN` | Token to use instead of the saved one |
+| `GHELPER_GITHUB_CLIENT_ID` | Override the built-in OAuth client ID used by device flow |
+| `GHELPER_GITHUB_CLIENT_SECRET` | Only needed for the server's `/auth?code=...` OAuth exchange |
+
+The server's `GET /auth` accepts `?code=...` (OAuth code exchange, needs the client ID and
+secret above) or `?token=...` (set a PAT directly).
+
+---
+
+## Command overview
+
+| Command | What it does |
+|---|---|
+| `ghelper auth` | Sign in (device flow; `--pat` for a PAT) |
+| `ghelper watch [TARGETS]...` | The dashboard: `--serve` for the web UI, a TUI in the terminal, optional auto-rerun |
+| `ghelper status [PR]...` | CI status in a few lines — for agents and scripts |
+| `ghelper failures [PR]...` | Why CI fails: the failed job's log cut to the lines that explain it |
+| `ghelper mcp` | Run an MCP server (stdio) exposing tracked PRs/CI status to AI assistants |
+| `ghelper ls` | List assigned PRs as Backport-Tracker-compatible markdown |
+| `ghelper logs [TARGETS]...` | Print failed-job logs (`--grep` to filter) |
+| `ghelper config show \| set \| clear` | Manage per-repo defaults at `~/.ghelper.json` |
+| `ghelper config edit-log-filter` | Edit the per-repo failed-CI log-extraction filter in `$EDITOR` |
+| `ghelper config export \| import` | Back up / restore a repo's full config (requirements + log filter) |
 
 ---
 
